@@ -1,0 +1,6 @@
+{
+  "name": "Hexhaven",
+  "description": "Sunlit Aegean Catan-style strategy board game engine featuring tournament-balanced 4P and 5-6P maps, animated SVG terrain, classic sailboat ports, validated Robber movement, and a 50-seed diagnostic verification suite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

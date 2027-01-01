@@ -1,0 +1,505 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-aegean-deep: #08384e;
+  --color-aegean-mid: #0e5a78;
+  --color-aegean-bright: #1982a3;
+  --color-walnut-dark: #1f140f;
+  --color-walnut: #2d1e16;
+  --color-walnut-light: #412c20;
+  --color-walnut-edge: #6f523a;
+  --color-parchment: #f6efe1;
+  --color-parchment-deep: #e8dac0;
+  --color-ink: #231a13;
+  --color-brass: #d99b26;
+  --color-brass-soft: #f0c259;
+  --color-crimson-token: #b91c1c;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--color-walnut-dark);
+    color: var(--color-parchment);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  button:focus-visible,
+  input:focus-visible {
+    outline: 2px solid var(--color-brass);
+    outline-offset: 2px;
+  }
+}
+
+/* ============================================================================
+   GPU-only compositor animations (strictly transform & opacity — zero layout
+   or filter animation so 30-hex maps run smoothly at 60fps).
+   ============================================================================ */
+
+/* --- Ocean caustic sheen --- */
+@keyframes ocean-drift {
+  0%,
+  100% {
+    transform: translate3d(-12px, -6px, 0) scale(1);
+    opacity: 0.24;
+  }
+  50% {
+    transform: translate3d(12px, 6px, 0) scale(1.03);
+    opacity: 0.36;
+  }
+}
+
+/* --- Port sailboat wave bobbing --- */
+@keyframes boat-bob {
+  0%,
+  100% {
+    transform: translate3d(0px, 0px, 0) rotate(-2.2deg);
+  }
+  50% {
+    transform: translate3d(1px, -3.2px, 0) rotate(2.4deg);
+  }
+}
+
+@keyframes wake-pulse {
+  0%,
+  100% {
+    transform: scaleX(0.92);
+    opacity: 0.32;
+  }
+  50% {
+    transform: scaleX(1.1);
+    opacity: 0.58;
+  }
+}
+
+/* --- Forest (Wood): pine canopy wind sway + drifting leaf/pollen motes --- */
+@keyframes pine-sway {
+  0%,
+  100% {
+    transform: rotate(-1.8deg) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: rotate(2.1deg) translate3d(0.8px, -0.5px, 0);
+  }
+}
+
+@keyframes pollen-drift {
+  0% {
+    transform: translate3d(-6px, 4px, 0);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.85;
+  }
+  75% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translate3d(8px, -10px, 0);
+    opacity: 0;
+  }
+}
+
+/* --- Hills (Brick): slow-rising terracotta dust / kiln heat wisps --- */
+@keyframes kiln-wisp {
+  0% {
+    transform: translate3d(-1px, 6px, 0) scaleX(0.85);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.55;
+  }
+  75% {
+    opacity: 0.35;
+  }
+  100% {
+    transform: translate3d(4px, -12px, 0) scaleX(1.22);
+    opacity: 0;
+  }
+}
+
+/* --- Fields (Wheat): rolling golden wind wave --- */
+@keyframes wheat-wave {
+  0% {
+    transform: translate3d(-24px, 0, 0) skewX(-16deg);
+    opacity: 0;
+  }
+  22% {
+    opacity: 0.34;
+  }
+  78% {
+    opacity: 0.3;
+  }
+  100% {
+    transform: translate3d(26px, 0, 0) skewX(-16deg);
+    opacity: 0;
+  }
+}
+
+@keyframes wheat-stalk-sway {
+  0%,
+  100% {
+    transform: rotate(-2.5deg);
+  }
+  50% {
+    transform: rotate(3deg);
+  }
+}
+
+/* --- Pasture (Sheep): grass sway + grazing sheep bob + cloud shadow drift --- */
+@keyframes grass-sway {
+  0%,
+  100% {
+    transform: rotate(-3deg);
+  }
+  50% {
+    transform: rotate(3.2deg);
+  }
+}
+
+@keyframes sheep-bob {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  40% {
+    transform: translate3d(0.6px, -1.2px, 0);
+  }
+  70% {
+    transform: translate3d(0.2px, 0.5px, 0);
+  }
+}
+
+@keyframes cloud-shadow {
+  0% {
+    transform: translate3d(-28px, -4px, 0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.16;
+  }
+  80% {
+    opacity: 0.14;
+  }
+  100% {
+    transform: translate3d(30px, 6px, 0);
+    opacity: 0;
+  }
+}
+
+/* --- Mountains (Ore): alpine mist glide + ore vein glint --- */
+@keyframes alpine-mist {
+  0% {
+    transform: translate3d(-18px, 0, 0);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.42;
+  }
+  75% {
+    opacity: 0.36;
+  }
+  100% {
+    transform: translate3d(22px, -2px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes ore-glint {
+  0%,
+  68%,
+  100% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  80% {
+    opacity: 0.95;
+    transform: scale(1.15);
+  }
+  92% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+/* --- Desert: sand drift streaks + swaying palm fronds --- */
+@keyframes sand-drift {
+  0% {
+    transform: translate3d(-22px, 2px, 0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.42;
+  }
+  80% {
+    opacity: 0.34;
+  }
+  100% {
+    transform: translate3d(26px, -4px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes palm-sway {
+  0%,
+  100% {
+    transform: rotate(-3.5deg);
+  }
+  50% {
+    transform: rotate(4deg);
+  }
+}
+
+/* --- Robber idle aura & gentle hover --- */
+@keyframes robber-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -2.5px, 0);
+  }
+}
+
+@keyframes robber-aura {
+  0%,
+  100% {
+    transform: scale(0.95);
+    opacity: 0.48;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.24;
+  }
+}
+
+/* --- Map regeneration entrance ripple --- */
+@keyframes hex-appear {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.hex-enter {
+  animation: hex-appear 280ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.anim-ocean-drift {
+  animation: ocean-drift 11s ease-in-out infinite;
+}
+.anim-boat-bob {
+  animation: boat-bob 3.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.anim-wake {
+  animation: wake-pulse 3.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.anim-pine-sway {
+  animation: pine-sway 4.4s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: bottom center;
+}
+.anim-pollen {
+  animation: pollen-drift 5.2s ease-in-out infinite;
+}
+.anim-kiln-wisp {
+  animation: kiln-wisp 5.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.anim-wheat-wave {
+  animation: wheat-wave 5.4s linear infinite;
+}
+.anim-wheat-stalk {
+  animation: wheat-stalk-sway 3.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: bottom center;
+}
+.anim-grass-sway {
+  animation: grass-sway 3.5s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: bottom center;
+}
+.anim-sheep-bob {
+  animation: sheep-bob 4.1s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.anim-cloud-shadow {
+  animation: cloud-shadow 8.4s linear infinite;
+}
+.anim-alpine-mist {
+  animation: alpine-mist 6.8s ease-in-out infinite;
+}
+.anim-ore-glint {
+  animation: ore-glint 4.9s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.anim-sand-drift {
+  animation: sand-drift 5.8s linear infinite;
+}
+.anim-palm-sway {
+  animation: palm-sway 4.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: bottom center;
+}
+.anim-robber-float {
+  animation: robber-float 2.9s ease-in-out infinite;
+}
+.anim-robber-aura {
+  animation: robber-aura 2.9s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* Pause toggle and reduced-motion compliance */
+.animations-paused .anim-ocean-drift,
+.animations-paused .anim-boat-bob,
+.animations-paused .anim-wake,
+.animations-paused .anim-pine-sway,
+.animations-paused .anim-pollen,
+.animations-paused .anim-kiln-wisp,
+.animations-paused .anim-wheat-wave,
+.animations-paused .anim-wheat-stalk,
+.animations-paused .anim-grass-sway,
+.animations-paused .anim-sheep-bob,
+.animations-paused .anim-cloud-shadow,
+.animations-paused .anim-alpine-mist,
+.animations-paused .anim-ore-glint,
+.animations-paused .anim-sand-drift,
+.animations-paused .anim-palm-sway,
+.animations-paused .anim-robber-float,
+.animations-paused .anim-robber-aura,
+.animations-paused .hex-enter {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-ocean-drift,
+  .anim-boat-bob,
+  .anim-wake,
+  .anim-pine-sway,
+  .anim-pollen,
+  .anim-kiln-wisp,
+  .anim-wheat-wave,
+  .anim-wheat-stalk,
+  .anim-grass-sway,
+  .anim-sheep-bob,
+  .anim-cloud-shadow,
+  .anim-alpine-mist,
+  .anim-ore-glint,
+  .anim-sand-drift,
+  .anim-palm-sway,
+  .anim-robber-float,
+  .anim-robber-aura,
+  .hex-enter {
+    animation: none !important;
+  }
+}
+
+/* Thin walnut-styled scrollbar for drawers and panels */
+.hexhaven-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.hexhaven-scroll::-webkit-scrollbar-track {
+  background: rgba(31, 20, 15, 0.45);
+}
+.hexhaven-scroll::-webkit-scrollbar-thumb {
+  background: rgba(111, 82, 58, 0.72);
+  border-radius: 3px;
+}
+.hexhaven-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(217, 155, 38, 0.8);
+}
+
+/* Tactile medieval tabletop surfaces (solid/translucent RGBA, ZERO backdrop-blur over WebGL) */
+.walnut-panel {
+  background: linear-gradient(180deg, rgba(46, 30, 21, 0.96) 0%, rgba(28, 18, 12, 0.97) 100%);
+  border: 1px solid rgba(152, 114, 72, 0.65);
+  box-shadow:
+    inset 0 1px 0 rgba(250, 224, 168, 0.14),
+    0 12px 32px rgba(0, 0, 0, 0.56);
+}
+
+.parchment-panel {
+  background: linear-gradient(180deg, #faf4e6 0%, #ede0c4 100%);
+  border: 1px solid #b49263;
+  color: #241911;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+.brass-btn {
+  background: linear-gradient(180deg, #efc059 0%, #cf8f1c 100%);
+  border: 1px solid #f7dc8d;
+  color: #1f140d;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 219, 0.6),
+    0 4px 14px rgba(0, 0, 0, 0.42);
+}
+.brass-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #f6cc6d 0%, #dca02b 100%);
+}
+
+/* Dice tumble (compositor-only transform) */
+@keyframes dice-tumble {
+  0% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+  25% {
+    transform: translateY(-10px) rotate(-140deg) scale(1.08);
+  }
+  55% {
+    transform: translateY(-4px) rotate(160deg) scale(1.04);
+  }
+  80% {
+    transform: translateY(-2px) rotate(-25deg) scale(1.02);
+  }
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+}
+
+.anim-dice-tumble {
+  animation: dice-tumble 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tactile-card {
+  transition: transform 170ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 170ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+.tactile-card:hover:not(:disabled) {
+  transform: translateY(-6px);
+  box-shadow: 0 12px 22px rgba(0, 0, 0, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-dice-tumble {
+    animation: none !important;
+  }
+  .tactile-card:hover:not(:disabled) {
+    transform: none;
+  }
+}
+
