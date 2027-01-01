@@ -10,7 +10,8 @@ export interface LetteringKit {
   dispose: () => void;
 }
 
-const DISPLAY_FONT = '"Fraunces Variable", Fraunces, Georgia, "Times New Roman", serif';
+// A sturdy slab: thin strokes disappear at board distance and turn a 4 into a 1.
+const DISPLAY_FONT = '"Bitter Variable", Bitter, Georgia, "Times New Roman", serif';
 
 const PORT_LABEL: Record<
   PortType,
@@ -197,7 +198,7 @@ export function createLetteringKit(maxAnisotropy: number): LetteringKit {
       c.stroke();
       c.textAlign = 'center';
       c.textBaseline = 'alphabetic';
-      c.font = `800 ${num >= 10 ? 250 : 286}px ${DISPLAY_FONT}`;
+      c.font = `700 ${num >= 10 ? 262 : 300}px ${DISPLAY_FONT}`;
       c.fillStyle = 'rgba(255,255,255,0.6)';
       c.fillText(String(num), S / 2 + 2, S * 0.625 + 4); // light lower edge: reads as engraved
       c.fillStyle = ink;
@@ -242,12 +243,12 @@ export function createLetteringKit(maxAnisotropy: number): LetteringKit {
       c.fillStyle = info.bandDark;
       c.fillRect(0, 34, S, 6);
       c.fillRect(0, S - 40, S, 6);
-      drawPortEmblem(c, portType, S / 2, S * 0.33, 104);
+      drawPortEmblem(c, portType, S / 2, S * 0.32, 122);
       c.fillStyle = info.bandDark;
-      c.font = `800 176px ${DISPLAY_FONT}`;
+      c.font = `800 206px ${DISPLAY_FONT}`;
       c.textAlign = 'center';
       c.textBaseline = 'alphabetic';
-      c.fillText(info.ratio, S / 2, S * 0.845);
+      c.fillText(info.ratio, S / 2, S * 0.865);
     });
     sails.set(portType, t);
     return t;

@@ -1,4 +1,5 @@
 import '@fontsource-variable/fraunces/opsz.css';
+import '@fontsource-variable/bitter';
 import '@fontsource-variable/plus-jakarta-sans';
 import '@fontsource-variable/jetbrains-mono';
 import {createRoot} from 'react-dom/client';

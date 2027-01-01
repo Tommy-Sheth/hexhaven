@@ -143,12 +143,12 @@ function drawTexture(w: number, h: number, draw: (c: CanvasRenderingContext2D) =
 function wheatTexture(): THREE.CanvasTexture {
   return drawTexture(256, 256, (c) => {
     const rng = seededRng('wheat-tuft');
-    for (let i = 0; i < 34; i++) {
+    for (let i = 0; i < 40; i++) {
       const x = 14 + rng() * 228;
       const h = 150 + rng() * 84;
       const lean = (rng() - 0.5) * 46;
-      const l = 48 + rng() * 16;
-      c.strokeStyle = `hsl(${40 + rng() * 6} 62% ${l - 12}%)`;
+      const l = 33 + (i / 40) * 15 + rng() * 9; // back of the tuft in shade, front in light
+      c.strokeStyle = `hsl(${36 + rng() * 6} 52% ${l - 9}%)`;
       c.lineWidth = 2.6;
       c.beginPath();
       c.moveTo(x, 256);
@@ -158,18 +158,18 @@ function wheatTexture(): THREE.CanvasTexture {
       for (let g = 0; g < grains; g++) {
         const gy = 256 - h + g * 6.2;
         const gx = x + lean * (1 - (g * 6.2) / h);
-        c.fillStyle = `hsl(${39 + rng() * 7} 74% ${l + 2 + rng() * 12}%)`;
+        c.fillStyle = `hsl(${35 + rng() * 7} 66% ${l + 2 + rng() * 9}%)`;
         for (const sd of [-1, 1]) {
           c.beginPath();
-          c.ellipse(gx + sd * 4, gy, 3.3, 5.8, sd * 0.5, 0, Math.PI * 2);
+          c.ellipse(gx + sd * 3.2, gy, 2.9, 5.2, sd * 0.5, 0, Math.PI * 2);
           c.fill();
         }
         if (g < 4) {
-          c.strokeStyle = `hsl(44 70% ${l + 10}%)`;
+          c.strokeStyle = `hsl(41 58% ${l + 7}%)`;
           c.lineWidth = 1.2;
           c.beginPath();
           c.moveTo(gx, gy);
-          c.lineTo(gx + (g % 2 ? 9 : -9), gy - 17);
+          c.lineTo(gx + (g % 2 ? 6 : -6), gy - 12);
           c.stroke();
         }
       }
@@ -313,7 +313,7 @@ function sheepGeometry(): { body: THREE.BufferGeometry; head: THREE.BufferGeomet
   return { body: clean(parts), head: clean(head) };
 }
 
-export type FlatMat = 'timber' | 'plank' | 'castle' | 'plaster' | 'roof' | 'cobble' | 'brick' | 'hay' | 'cloth' | 'iron' | 'glow' | 'dark' | 'water' | 'gold';
+export type FlatMat = 'timber' | 'plank' | 'castle' | 'plaster' | 'roof' | 'cobble' | 'brick' | 'sandstone' | 'hay' | 'cloth' | 'iron' | 'glow' | 'dark' | 'water' | 'gold';
 
 export interface PropKit {
   conifers: THREE.BufferGeometry[];
@@ -343,7 +343,7 @@ export interface PropKit {
 }
 
 export function surfaceMaterial(
-  kit: ArtKit, key: SurfaceKey, color: number | string, extra: THREE.MeshStandardMaterialParameters = {}, normal = 1,
+  kit: ArtKit, key: SurfaceKey, color: number | string | THREE.Color, extra: THREE.MeshStandardMaterialParameters = {}, normal = 1,
 ): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
     map: kit.surfaces[key].map, normalMap: kit.surfaces[key].normal, normalScale: new THREE.Vector2(normal, normal),
@@ -400,19 +400,20 @@ export function createPropKit(kit: ArtKit): PropKit {
     boulderMat: createBoulderMaterial(kit),
     decalMat: new THREE.MeshBasicMaterial({ map: decalTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     flat: {
-      timber: surfaceMaterial(kit, 'planks', 0x8a6142),
-      plank: surfaceMaterial(kit, 'planks', 0xd2a87c),
+      timber: surfaceMaterial(kit, 'planks', new THREE.Color(0.72, 0.5, 0.34)),
+      plank: surfaceMaterial(kit, 'planks', new THREE.Color(1.5, 1.22, 0.94)),
       castle: surfaceMaterial(kit, 'castle', 0xf0e2c8),
       plaster: surfaceMaterial(kit, 'plaster', 0xfff3dc),
-      roof: surfaceMaterial(kit, 'roof', 0xe08a62),
+      roof: surfaceMaterial(kit, 'roof', 0xe2b096),
       cobble: surfaceMaterial(kit, 'cobble', 0xd8d0c0),
-      brick: surfaceMaterial(kit, 'clay', 0xe08a5e),
+      brick: surfaceMaterial(kit, 'plaster', 0xc98a62),
+      sandstone: surfaceMaterial(kit, 'coast', 0xf2bf82),
       hay: new THREE.MeshStandardMaterial({ color: 0xd0a040, roughness: 1, normalMap: kit.surfaces.grass.normal }),
       cloth: new THREE.MeshStandardMaterial({ color: 0xf3e9d2, roughness: 0.92, side: THREE.DoubleSide }),
       iron: new THREE.MeshStandardMaterial({ color: 0x4a4c50, roughness: 0.5, metalness: 0.7 }),
       glow: new THREE.MeshStandardMaterial({ color: 0xffc468, emissive: 0xf08a28, emissiveIntensity: 1.1, roughness: 0.6 }),
       dark: new THREE.MeshStandardMaterial({ color: 0x17120e, roughness: 1 }),
-      water: new THREE.MeshStandardMaterial({ color: 0x2a93a0, roughness: 0.08, metalness: 0.1 }),
+      water: new THREE.MeshStandardMaterial({ color: 0x1f6f78, roughness: 0.08, metalness: 0.1 }),
       gold: new THREE.MeshStandardMaterial({ color: 0xd8a640, roughness: 0.34, metalness: 0.85 }),
     },
     dispose: () => {
@@ -632,7 +633,7 @@ export function buildLandmark(
         p.setX(i, p.getX(i) * (1 + 0.05 * Math.sin(y * 47)));
       }
       tube.computeVertexNormals();
-      b.add(f.brick, tube, undefined, 2.2);
+      b.add(f.sandstone, tube, undefined, 2.2);
       break;
     }
     case 'mine':

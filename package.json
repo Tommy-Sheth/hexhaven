@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@fontsource-variable/bitter": "^6.0.3",
     "@fontsource-variable/fraunces": "^6.0.4",
     "@fontsource-variable/jetbrains-mono": "^6.0.3",
     "@fontsource-variable/plus-jakarta-sans": "^6.0.2",

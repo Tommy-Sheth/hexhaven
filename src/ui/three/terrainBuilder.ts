@@ -20,7 +20,7 @@ export const HEX_RADIUS_WORLD = 62 * BOARD_SCALE;
 
 /** Inset planar UV radius: keeps the painted PNG corners (and their mark) outside every hexagon. */
 const UV_INSET_RADIUS = 0.435;
-const RINGS: Record<ResourceType, number> = { ore: 44, brick: 40, desert: 34, wood: 26, sheep: 22, wheat: 22 };
+const RINGS: Record<ResourceType, number> = { ore: 60, brick: 40, desert: 34, wood: 26, sheep: 22, wheat: 22 };
 const INR = Math.sqrt(3) / 2;
 /** Direction the sunlight travels across the board (matches KEY_LIGHT_DIRECTION). */
 const LEE = { x: 0.87, z: -0.49 };
@@ -80,12 +80,12 @@ function createRelief(res: ResourceType, seed: string): Relief {
           const c = p.h * Math.pow(Math.max(0, 1 - d), 1.12);
           m = Math.max(m, c) + Math.min(m, c) * 0.22;
         }
-        const rg = ridged(x * 3.6 + ox, z * 3.6 + oz, 4);
+        const rg = ridged(x * 3.6 + ox, z * 3.6 + oz, 3);
         let h = m * (0.62 + rg * 0.85) + rg * 0.05;
         // broken vertical walls with narrow ledges between them, as on the Dolomites faces
         const st = h * 5.2 + noise2(x * 7 + ox, z * 7) * 0.9;
         const fr = st - Math.floor(st);
-        h = mix(h, (Math.floor(st) + smoothstep(0.52, 0.98, fr)) / 5.2, 0.5 * smoothstep(0.1, 0.35, h));
+        h = mix(h, (Math.floor(st) + smoothstep(0.52, 0.98, fr)) / 5.2, 0.34 * smoothstep(0.1, 0.35, h));
         return Math.max(0, h) * env;
       },
     };
@@ -335,12 +335,20 @@ function createCoastGeometry(board: BoardState, centres: Array<{ x: number; z: n
   }
   const cols = PROFILE.length;
   const pos = new Float32Array(samples.length * cols * 3);
+  const nor = new Float32Array(samples.length * cols * 3);
+  const heightAt = (x: number, z: number) => shoreHeight(x, z, Math.max(0, islandSd(x, z)));
   samples.forEach((s, i) => {
     PROFILE.forEach((d, j) => {
       const x = s.x + s.nx * d;
       const z = s.z + s.nz * d;
       const sd = Math.max(0, islandSd(x, z));
       pos.set([x, j === 0 ? HEX_TOP_Y : shoreHeight(x, z, sd), z], (i * cols + j) * 3);
+      // normals come from the height field, because the strip folds over itself in the coves
+      const e = 0.025;
+      const gx = (heightAt(x + e, z) - heightAt(x - e, z)) / (2 * e);
+      const gz = (heightAt(x, z + e) - heightAt(x, z - e)) / (2 * e);
+      const l = Math.hypot(gx, 1, gz);
+      nor.set([-gx / l, 1 / l, -gz / l], (i * cols + j) * 3);
     });
   });
   const idx: number[] = [];
@@ -355,8 +363,8 @@ function createCoastGeometry(board: BoardState, centres: Array<{ x: number; z: n
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   g.setIndex(idx);
-  g.computeVertexNormals();
   return g;
 }
 
@@ -430,12 +438,16 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
   const hexHitGeo = new THREE.CylinderGeometry(R * 0.96, R * 0.96, 0.24, 6);
   const ringShape = createPointyHexShape(R * 0.925);
   ringShape.holes.push(new THREE.Path(createPointyHexShape(R * 0.87).getPoints().reverse()));
+  const robberShape = createPointyHexShape(R * 0.925);
+  robberShape.holes.push(new THREE.Path(createPointyHexShape(R * 0.9).getPoints().reverse()));
+  const robberGeo = new THREE.ShapeGeometry(robberShape);
+  robberGeo.rotateX(-Math.PI / 2);
   const ringGeo = new THREE.ShapeGeometry(ringShape);
   ringGeo.rotateX(-Math.PI / 2);
   const portRingMat = new THREE.MeshBasicMaterial({ color: 0x3fd6ea, transparent: true, opacity: 0.85, depthWrite: false });
   const robberRingMat = new THREE.MeshBasicMaterial({ color: 0xa31d17, transparent: true, opacity: 0.78, depthWrite: false });
   mats.push(hitMat, portRingMat, robberRingMat);
-  geos.push(hexHitGeo, ringGeo);
+  geos.push(hexHitGeo, ringGeo, robberGeo);
 
   const _m = new THREE.Matrix4();
   const _q = new THREE.Quaternion();
@@ -549,6 +561,15 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
         const p = ringPoint(rng() * 6.283, 0.4, 0.84);
         if (free(p.x, p.z, 0.84, 0.38)) shrubs.push({ x: p.x * R, y: ground(p.x, p.z), z: p.z * R, ry: rng() * 6, sx: 0.8 + rng() * 0.5, color: tint(0.22 + rng() * 0.06, 0.4, 0.8) });
       }
+      // scrub climbing the flanks of the turf cones
+      for (const pk of relief.peaks) for (let i = 0; i < 16; i++) {
+        const sa = rng() * 6.283;
+        const sr = pk.r * (0.42 + rng() * 0.62);
+        const x = pk.x + Math.cos(sa) * sr;
+        const z = pk.z + Math.sin(sa) * sr;
+        if (!free(x, z, 0.86, 0.4)) continue;
+        shrubs.push({ x: x * R, y: ground(x, z) - 0.015, z: z * R, ry: rng() * 6, sx: 0.42 + rng() * 0.4, color: tint(0.23 + rng() * 0.05, 0.4, 0.66) });
+      }
       const a = Math.PI * (0.18 + rng() * 0.12);
       const sd = rng() < 0.5 ? 1 : -1;
       place(rng() < 0.55 ? 'cabin' : 'logs', Math.cos(a) * 0.54 * sd, Math.sin(a) * 0.54, 0.95, sd * -0.5 + rng() * 0.4);
@@ -592,7 +613,7 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
       place(mill ? 'windmill' : 'barn', lx, lz, mill ? 1.25 : 1.0, mill ? 0.35 - lx * 0.5 : rng() * 1.2 - 0.6);
       const px = kit.tiles.wheat.pixels;
       const crop: Inst[] = [];
-      const step = 0.062;
+      const step = 0.05;
       for (let gx = -0.9; gx < 0.9; gx += step) {
         for (let gz = -1; gz < 1; gz += step) {
           const x = gx + (rng() - 0.5) * step * 0.8;
@@ -607,7 +628,7 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
             if (px[o] < 118 || sat < 72 || px[o + 1] > px[o] * 0.86) continue;
           } else if (Math.sin(Math.hypot(x, z) * 26) < -0.2) continue;
           const v = 0.92 + rng() * 0.16;
-          crop.push({ x: x * R, y: ground(x, z) - 0.01, z: z * R, ry: rng() * 3.14, sx: 0.78 + rng() * 0.3, sy: 0.8 + rng() * 0.35, color: new THREE.Color(1.08 * v, 1.0 * v, 0.86 * v) });
+          crop.push({ x: x * R, y: ground(x, z) - 0.01, z: z * R, ry: rng() * 3.14, sx: 0.72 + rng() * 0.3, sy: 0.72 + rng() * 0.34, color: new THREE.Color(v, v * (0.93 + rng() * 0.05), v * 0.82) });
         }
       }
       addInstances(group, props.wheat, props.wheatMat, crop, false);
@@ -735,8 +756,8 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
     mesh.raycast = () => {};
     root.add(mesh);
 
-    const mkRing = (m: THREE.Material, y: number) => {
-      const r = new THREE.Mesh(ringGeo, m);
+    const mkRing = (g: THREE.BufferGeometry, m: THREE.Material, y: number) => {
+      const r = new THREE.Mesh(g, m);
       r.position.set(hx, HEX_TOP_Y + y, hz);
       r.visible = false;
       r.renderOrder = 3;
@@ -744,8 +765,8 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
       root.add(r);
       return r;
     };
-    hexHighlightRings.set(hex.id, mkRing(portRingMat, 0.02));
-    hexRobberRings.set(hex.id, mkRing(robberRingMat, 0.024));
+    hexHighlightRings.set(hex.id, mkRing(ringGeo, portRingMat, 0.02));
+    hexRobberRings.set(hex.id, mkRing(robberGeo, robberRingMat, 0.024));
 
     const hit = new THREE.Mesh(hexHitGeo, hitMat);
     hit.position.set(hx, HEX_TOP_Y + 0.08, hz);
@@ -764,7 +785,7 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
   geos.push(coastGeo);
   mats.push(coastMat);
   const coast = new THREE.Mesh(coastGeo, coastMat);
-  coast.castShadow = coast.receiveShadow = true;
+  coast.receiveShadow = true; // it never casts: the strip folds over itself in the coves
   coast.raycast = () => {};
   root.add(coast);
 

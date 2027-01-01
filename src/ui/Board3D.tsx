@@ -417,6 +417,7 @@ export function Board3D({
     mount.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
+    (window as unknown as { __hxScene?: THREE.Scene }).__hxScene = scene; // DEBUGHOOK
     scene.background = new THREE.Color(0x5faed1);
     sceneRef.current = scene;
 
@@ -475,7 +476,7 @@ export function Board3D({
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     void (async () => {
       // lettering is painted to canvas, so the display face has to be ready first
-      const fonts = document.fonts?.load('800 64px "Fraunces Variable"', '0123456789:?').catch(() => []);
+      const fonts = document.fonts?.load('800 64px "Bitter Variable"', '0123456789:?').catch(() => []);
       const [art] = await Promise.all([
         loadArtKit(maxAniso, (done, total) => {
           if (!cancelled) setArtProgress(Math.round((done / Math.max(1, total)) * 100));

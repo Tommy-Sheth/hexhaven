@@ -67,7 +67,8 @@ const FRAG = /* glsl */ `
     vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash21(i), hash21(i + vec2(1, 0)), f.x), mix(hash21(i + vec2(0, 1)), hash21(i + vec2(1, 1)), f.x), f.y);
   }
-  float fbm(vec2 p) { return vnoise(p) * 0.55 + vnoise(p * 2.1 + 4.7) * 0.3 + vnoise(p * 4.3 + 9.2) * 0.15; }
+  const mat2 TURN = mat2(1.62, 1.28, -1.28, 1.62); // rotate octaves so the lattice never lines up
+  float fbm(vec2 p) { vec2 a = TURN * p, b = TURN * a; return vnoise(p) * 0.5 + vnoise(a + 4.7) * 0.32 + vnoise(b + 9.2) * 0.18; }
 
   // Pointy-top hex (corners on +-Z), matching the board layout.
   float sdHex(vec2 p, float r) {
@@ -124,16 +125,16 @@ const FRAG = /* glsl */ `
     // Absorption: clear -> turquoise -> deep blue
     vec3 shallow = vec3(0.16, 0.70, 0.66), mid = vec3(0.035, 0.42, 0.56), deep = vec3(0.012, 0.155, 0.335), abyss = vec3(0.008, 0.10, 0.25);
     float patchy = fbm(p * 0.35 + 3.0);
-    float d2 = depth * (0.8 + patchy * 0.5);
+    float d2 = depth * (0.88 + patchy * 0.28);
     vec3 col = mix(shallow, mid, 1.0 - exp(-d2 * 1.25));
     col = mix(col, deep, 1.0 - exp(-d2 * 0.34));
     col = mix(col, abyss, smoothstep(10.0, 60.0, far) * 0.7);
-    col *= 0.88 + 0.24 * patchy;
+    col *= 0.93 + 0.14 * patchy;
 
     float c1 = caustics(p + N.xz * 0.5, uTime);
     float seen = exp(-depth * 1.5);
     col += vec3(0.55, 0.72, 0.58) * c1 * seen * 0.34;
-    col += vec3(0.05, 0.16, 0.14) * smoothstep(0.02, 0.5, h0) * (0.35 + seen);
+    col += vec3(0.03, 0.10, 0.09) * clamp(h0 + 0.2, 0.0, 0.9) * (0.3 + seen);
 
     // Sky mirror and a narrow sun path
     vec3 Rf = reflect(-V, N);
@@ -162,6 +163,7 @@ const FRAG = /* glsl */ `
 
     col = mix(col, vec3(0.60, 0.755, 0.87), smoothstep(60.0, 190.0, far));
     float alpha = clamp(max(0.30 + 0.70 * (1.0 - exp(-depth * 2.6)), foam) + fr * 0.4, 0.0, 1.0);
+    alpha = mix(alpha, 1.0, smoothstep(1.0, 2.3, off)); // the modelled shelf ends out there
     gl_FragColor = vec4(col, alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>

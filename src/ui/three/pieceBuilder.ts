@@ -29,6 +29,7 @@ const COACH_RANK_HEX: Record<1 | 2 | 3, string> = { 1: '#F5C451', 2: '#CBD5E1', 
 export interface BoatAnimItem {
   group: THREE.Group;
   sail: THREE.Group;
+  sailSide: number;
   x: number;
   z: number;
   yaw: number;
@@ -438,8 +439,8 @@ export function wrap(inner: THREE.Object3D): THREE.Group {
 // Tokens, harbours, robber
 // ---------------------------------------------------------------------------
 
-const SAIL_W = 1.16;
-const SAIL_H = 1.02;
+const SAIL_W = 1.3;
+const SAIL_H = 1.16;
 
 function sailGeometry(belly: number): THREE.BufferGeometry {
   const g = new THREE.PlaneGeometry(SAIL_W, SAIL_H, 16, 14);
@@ -593,7 +594,7 @@ export function buildTokensPortsAndRobber(board: BoardState, kit: ArtKit, props:
     }
     boat.add(sail);
     group.add(boat);
-    boats.push({ group: boat, sail, x: sx, z: sz, yaw, phase: i * 1.17 });
+    boats.push({ group: boat, sail, sailSide: 1, x: sx, z: sz, yaw, phase: i * 1.17 });
 
     const ring = (p: { x: number; z: number }) => {
       const r = new THREE.Mesh(ringGeo, ringMat);
@@ -655,6 +656,11 @@ export function buildTokensPortsAndRobber(board: BoardState, kit: ArtKit, props:
         const next = damp(cur, goalYaw, 4, dt);
         sailYaw.set(b, next);
         b.sail.rotation.y = next;
+        // hang the sail on whichever side of the mast faces the player, ahead of the other masts
+        const side = Math.cos(wrapAngle(Math.atan2(cx - b.x, cz - b.z) - b.yaw - next)) >= 0 ? 1 : -1;
+        b.sailSide = damp(b.sailSide, side, 5, dt);
+        b.sail.position.x = 0.14 + Math.sin(next) * 0.8 * b.sailSide;
+        b.sail.position.z = Math.cos(next) * 0.3 * b.sailSide;
       }
     },
     updateBoats: (t) => {

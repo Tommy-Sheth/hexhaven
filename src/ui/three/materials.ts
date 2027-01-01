@@ -18,14 +18,15 @@ export const windTime = { value: 0 };
 export const PAD_RADIUS = 0.34;
 export const SEAM_START = 0.88;
 
-const BUMP_FN = /* glsl */ `
-  vec3 hxBump(vec3 surfPos, vec3 N, float h, float k) {
-    vec3 sx = dFdx(surfPos), sy = dFdy(surfPos);
-    vec2 dH = vec2(dFdx(h), dFdy(h)) * k;
-    vec3 R1 = cross(sy, N), R2 = cross(N, sx);
-    float det = dot(sx, R1);
-    vec3 g = sign(det) * (dH.x * R1 + dH.y * R2);
-    return normalize(abs(det) * N - g);
+const TRI_FN = /* glsl */ `
+  // triplanar tangent-space normal map (whiteout blend); n and the result are in world space
+  vec3 hxTriN(sampler2D t, vec3 p, vec3 n, float k) {
+    vec3 w = pow(abs(n), vec3(5.0)); w /= (w.x + w.y + w.z);
+    vec3 tx = texture2D(t, p.zy).xyz * 2.0 - 1.0, ty = texture2D(t, p.xz).xyz * 2.0 - 1.0, tz = texture2D(t, p.xy).xyz * 2.0 - 1.0;
+    tx = vec3(tx.xy * k + n.zy, abs(tx.z) * n.x);
+    ty = vec3(ty.xy * k + n.xz, abs(ty.z) * n.y);
+    tz = vec3(tz.xy * k + n.xy, abs(tz.z) * n.z);
+    return normalize(tx.zyx * w.x + ty.xzy * w.y + tz * w.z);
   }
   vec3 hxTri(sampler2D t, vec3 p, vec3 n) {
     vec3 w = pow(abs(n), vec3(5.0)); w /= (w.x + w.y + w.z);
@@ -42,6 +43,7 @@ interface BiomeLook {
   tint: number;
   /** 0 keeps the scan's own colour, 1 recolours it fully with tint */
   recolour: number;
+  /** strength of the triplanar normal map */
   bump: number;
   normalScale: number;
   /** height (world units) where the scan takes over regardless of slope; used for turf hills and massifs */
@@ -53,15 +55,15 @@ interface BiomeLook {
 
 const LOOK: Record<ResourceType, BiomeLook> = {
   // Dolomites reference: pale vertical faces, snow only where it can lie.
-  ore: { surface: 'cliff', scale: 0.62, slope: [0.06, 0.2], tint: 0xb9b4ad, recolour: 0.78, bump: 0.05, normalScale: 1.2, lift: [0.05, 0.24], strata: 0, snow: 1, paintGain: 1.02 },
+  ore: { surface: 'cliff', scale: 0.62, slope: [0.06, 0.2], tint: 0xb9b4ad, recolour: 0.78, bump: 1.25, normalScale: 1.2, lift: [0.05, 0.24], strata: 0, snow: 1, paintGain: 1.02 },
   // Eroded clay reference: fluted walls with warm strata and a sunlit bench between each step.
-  brick: { surface: 'clay', scale: 0.5, slope: [0.1, 0.32], tint: 0xd0764a, recolour: 0.45, bump: 0.05, normalScale: 1.1, lift: [9, 10], strata: 0.16, snow: 0, paintGain: 1.08 },
+  brick: { surface: 'clay', scale: 0.5, slope: [0.1, 0.32], tint: 0xd0764a, recolour: 0.45, bump: 1.2, normalScale: 1.1, lift: [9, 10], strata: 0.16, snow: 0, paintGain: 1.08 },
   // Erg Chebbi reference: smooth lit flank, rippled shadow flank, one hard crest.
-  desert: { surface: 'ripples', scale: 0.55, slope: [0.02, 0.12], tint: 0xe3a862, recolour: 1, bump: 0.02, normalScale: 0.9, lift: [0.1, 0.22], strata: 0, snow: 0, paintGain: 1.02 },
+  desert: { surface: 'ripples', scale: 0.55, slope: [0.02, 0.12], tint: 0xe3a862, recolour: 1, bump: 0.8, normalScale: 0.9, lift: [0.1, 0.22], strata: 0, snow: 0, paintGain: 1.02 },
   // Forest reference: rounded turf cones rising out of a layered canopy.
-  wood: { surface: 'grass', scale: 0.8, slope: [0.5, 0.9], tint: 0xa9a546, recolour: 0.96, bump: 0.02, normalScale: 1.1, lift: [0.16, 0.3], strata: 0, snow: 0, paintGain: 1.3 },
-  sheep: { surface: 'grass', scale: 0.8, slope: [0.2, 0.5], tint: 0x86b04a, recolour: 0.94, bump: 0.018, normalScale: 0.9, lift: [0.3, 0.5], strata: 0, snow: 0, paintGain: 1.06 },
-  wheat: { surface: 'grass', scale: 0.8, slope: [0.3, 0.6], tint: 0xc79a3e, recolour: 0.95, bump: 0.015, normalScale: 1.2, lift: [9, 10], strata: 0, snow: 0, paintGain: 1.08 },
+  wood: { surface: 'grass', scale: 0.8, slope: [0.5, 0.9], tint: 0x66803a, recolour: 0.9, bump: 1.8, normalScale: 1.1, lift: [0.07, 0.17], strata: 0, snow: 0, paintGain: 1.3 },
+  sheep: { surface: 'grass', scale: 0.8, slope: [0.2, 0.5], tint: 0x86b04a, recolour: 0.94, bump: 1, normalScale: 0.9, lift: [0.3, 0.5], strata: 0, snow: 0, paintGain: 1.06 },
+  wheat: { surface: 'grass', scale: 0.8, slope: [0.3, 0.6], tint: 0xc79a3e, recolour: 0.95, bump: 1, normalScale: 1.2, lift: [9, 10], strata: 0, snow: 0, paintGain: 1.08 },
 };
 
 export interface HexGroundMaterial extends THREE.MeshStandardMaterial {
@@ -86,6 +88,7 @@ export function createHexGroundMaterial(kit: ArtKit, biome: ResourceType, hexRad
     uGlow: { value: 0 },
     uR: { value: hexRadius },
     uTri: { value: kit.surfaces[look.surface].map },
+    uTriN: { value: kit.surfaces[look.surface].normal },
     uPath: { value: kit.surfaces.path.map },
     uPathN: { value: kit.surfaces.path.normal },
     uTint: { value: new THREE.Color(look.tint).multiply(tint) },
@@ -107,11 +110,11 @@ export function createHexGroundMaterial(kit: ArtKit, biome: ResourceType, hexRad
         vHxW = (modelMatrix * vec4(position, 1.0)).xyz;`);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-        uniform float uR; uniform sampler2D uTri; uniform sampler2D uPath; uniform sampler2D uPathN;
+        uniform float uR; uniform sampler2D uTri; uniform sampler2D uTriN; uniform sampler2D uPath; uniform sampler2D uPathN;
         uniform vec3 uTint; uniform vec4 uTriCfg; uniform vec4 uSlope; uniform float uSnow; uniform float uDim; uniform float uGlow;
         varying vec3 vHxL; varying vec3 vHxW; varying vec3 vHxN; varying float vHxAo;
         float hxPath, hxTriLum, hxSteep, hxSnowAmt, hxEdge;
-        ${BUMP_FN}`)
+        ${TRI_FN}`)
       .replace('#include <map_fragment>', `#include <map_fragment>
         {
           vec3 n = normalize(vHxN);
@@ -150,7 +153,7 @@ export function createHexGroundMaterial(kit: ArtKit, biome: ResourceType, hexRad
           float crev = max(smoothstep(0.895, 0.936, e) * (1.0 - band), (1.0 - smoothstep(0.112, 0.150, pad)) * (1.0 - plaza)) * (1.0 - hxPath);
           vec3 stone = texture2D(uPath, wp * 0.62).rgb;
           float sl = hxLum(stone);
-          stone = mix(stone, vec3(sl) * vec3(1.08, 0.99, 0.86), 0.45) * 1.12;
+          stone = mix(stone, vec3(sl) * vec3(1.16, 1.0, 0.80), 0.6) * 1.34;
           float rim = plaza * smoothstep(0.082, 0.104, pad);
           stone *= 1.0 - rim * 0.28;
           diffuseColor.rgb *= 1.0 - crev * 0.42;
@@ -164,7 +167,8 @@ export function createHexGroundMaterial(kit: ArtKit, biome: ResourceType, hexRad
           vec3 pathN = texture2D(uPathN, vec2(vHxW.x, -vHxW.z) * 0.62).xyz * 2.0 - 1.0;
           mapN = normalize(mix(mapN, vec3(pathN.xy * 0.9, pathN.z), hxPath));
           normal = normalize(tbn * mapN);
-          normal = hxBump(-vViewPosition, normal, hxTriLum * hxSteep * (1.0 - hxSnowAmt * 0.7) * (1.0 - hxPath), uTriCfg.z);
+          vec3 triW = hxTriN(uTriN, vHxW * uTriCfg.x, normalize(vHxN), uTriCfg.z * (1.0 - hxSnowAmt * 0.6));
+          normal = normalize(mix(normal, normalize((viewMatrix * vec4(triW, 0.0)).xyz), hxSteep * (1.0 - hxPath)));
         }`)
       .replace('#include <aomap_fragment>', `
         {
@@ -182,12 +186,14 @@ export function createHexGroundMaterial(kit: ArtKit, biome: ResourceType, hexRad
 
 /** Shoreline: limestone cliff -> dry sand -> wet sand -> submerged shelf, all from one height profile. */
 export function createCoastMaterial(kit: ArtKit): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, envMapIntensity: 0.7 });
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, envMapIntensity: 0.7, side: THREE.DoubleSide });
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, {
       uRock: { value: kit.surfaces.coast.map },
       uSand: { value: kit.surfaces.sand.map },
       uRip: { value: kit.surfaces.ripples.map },
+      uRockN: { value: kit.surfaces.coast.normal },
+      uRipN: { value: kit.surfaces.ripples.normal },
       uTime: windTime,
     });
     sh.vertexShader = sh.vertexShader
@@ -196,7 +202,8 @@ export function createCoastMaterial(kit: ArtKit): THREE.MeshStandardMaterial {
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform sampler2D uRock; uniform sampler2D uSand; uniform sampler2D uRip; uniform float uTime;
-        varying vec3 vHxW; varying vec3 vHxN; float hxH; ${BUMP_FN}`)
+        uniform sampler2D uRockN; uniform sampler2D uRipN;
+        varying vec3 vHxW; varying vec3 vHxN; float hxSteepC; ${TRI_FN}`)
       .replace('#include <map_fragment>', `
         {
           vec3 n = normalize(vHxN);
@@ -207,14 +214,19 @@ export function createCoastMaterial(kit: ArtKit): THREE.MeshStandardMaterial {
           vec3 sand = vec3(0.86, 0.72, 0.50) * (0.62 + sg * 0.55) * (0.72 + rp * 0.55);
           float steep = smoothstep(0.16, 0.42, (1.0 - n.y) + (rl - 0.42) * 0.25);
           float y = vHxW.y;
-          float wet = 1.0 - smoothstep(0.03, 0.10, y + (sg - 0.5) * 0.05 + sin(uTime * 0.9 + vHxW.x * 0.6 + vHxW.z * 0.4) * 0.012);
+          float wet = smoothstep(-0.30, -0.02, y) * (1.0 - smoothstep(0.03, 0.10, y + (sg - 0.5) * 0.05 + sin(uTime * 0.9 + vHxW.x * 0.6 + vHxW.z * 0.4) * 0.012));
           sand *= mix(vec3(1.0), vec3(0.62, 0.60, 0.58), wet);
           // pebbled shelf further out
           sand = mix(sand, sand * vec3(0.80, 0.86, 0.82) * (0.7 + sg * 0.6), smoothstep(-0.1, -0.6, y));
           diffuseColor.rgb = mix(sand, rock * mix(1.0, 0.66, wet), steep);
-          hxH = mix(sg * 0.4 + rp * 0.3, rl, steep);
+          hxSteepC = steep;
         }`)
-      .replace('#include <normal_fragment_maps>', 'normal = hxBump(-vViewPosition, normal, hxH, 0.05);');
+      .replace('#include <normal_fragment_maps>', `
+        {
+          vec3 n0 = normalize(vHxN);
+          vec3 a = hxTriN(uRockN, vHxW * 0.55, n0, 1.1), b = hxTriN(uRipN, vHxW * 0.45, n0, 0.7);
+          normal = normalize((viewMatrix * vec4(mix(b, a, hxSteepC), 0.0)).xyz);
+        }`);
   };
   mat.customProgramCacheKey = () => 'hexhaven-coast-v1';
   return mat;
@@ -225,6 +237,7 @@ export function createBoulderMaterial(kit: ArtKit): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.93, envMapIntensity: 0.7 });
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uRock = { value: kit.surfaces.coast.map };
+    sh.uniforms.uRockN = { value: kit.surfaces.coast.normal };
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHxO; varying vec3 vHxN; varying float vHxY;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -233,11 +246,11 @@ export function createBoulderMaterial(kit: ArtKit): THREE.MeshStandardMaterial {
           vHxO *= length(instanceMatrix[0].xyz); vHxO += instanceMatrix[3].xyz; vHxN = normalize(mat3(instanceMatrix) * normal);
         #endif`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\nuniform sampler2D uRock; varying vec3 vHxO; varying vec3 vHxN; varying float vHxY; float hxH; ${BUMP_FN}`)
+      .replace('#include <common>', `#include <common>\nuniform sampler2D uRock; uniform sampler2D uRockN; varying vec3 vHxO; varying vec3 vHxN; varying float vHxY; ${TRI_FN}`)
       .replace('#include <map_fragment>', `
-        { vec3 r = hxTri(uRock, vHxO * 1.3, normalize(vHxN)); hxH = hxLum(r);
-          diffuseColor.rgb *= (0.42 + hxH * 1.5) * mix(0.55, 1.0, smoothstep(-0.5, 0.05, vHxY)); }`)
-      .replace('#include <normal_fragment_maps>', 'normal = hxBump(-vViewPosition, normal, hxH, 0.03);');
+        { vec3 r = hxTri(uRock, vHxO * 1.3, normalize(vHxN)); 
+          diffuseColor.rgb *= (0.42 + hxLum(r) * 1.5) * mix(0.55, 1.0, smoothstep(-0.5, 0.05, vHxY)); }`)
+      .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(hxTriN(uRockN, vHxO * 1.3, normalize(vHxN), 1.0), 0.0)).xyz);');
   };
   mat.customProgramCacheKey = () => 'hexhaven-boulder-v1';
   return mat;
