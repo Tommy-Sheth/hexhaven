@@ -198,7 +198,7 @@ export function Board3D({
     const half = Math.tan(THREE.MathUtils.degToRad((cam?.fov ?? 35) / 2));
     const top = preset === 'topdown';
     // vertical extent shrinks with the viewing angle; horizontal extent limits narrow windows
-    const dist = Math.max((radius * (top ? 1.0 : 1.08)) / half, (radius * 0.99) / (half * aspect));
+    const dist = Math.max((radius * (top ? 1.0 : gameOverlay ? 1.22 : 1.08)) / half, (radius * 0.99) / (half * aspect));
     _camGoalTarget.set(0, 0.3, top ? 0 : radius * 0.035);
     const el = THREE.MathUtils.degToRad(top ? 87.5 : 37);
     const az = top ? 0 : 0.1;
@@ -955,7 +955,7 @@ export function Board3D({
         horizonUniforms.uHorizon.value = 0.37 + tilt * 1.34;
         const halfW = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
         horizonUniforms.uSunX.value = Math.cos(az) > 0.2 ? Math.tan(az) / halfW : az > 0 ? 3 : -3;
-        const offset = -Math.round(0.15 * (1 - tilt) * h);
+        const offset = -Math.round((gameplayRef.current ? 0.11 : 0.15) * (1 - tilt) * h);
         if (!camera.view || camera.view.offsetY !== offset || camera.view.fullWidth !== w || camera.view.fullHeight !== h) {
           camera.setViewOffset(w, h, 0, offset, w, h);
         }
@@ -1212,8 +1212,17 @@ export function Board3D({
         </div>
       )}
 
-      {/* Quiet bottom-left board summary line (unboxed metadata) */}
-      {board && (
+      {!artReady && (
+        <div role="status" className="pointer-events-none absolute inset-x-0 top-1/2 z-30 mx-auto w-64 -translate-y-1/2 rounded-xl bg-[#1D130D]/90 px-4 py-3 text-center text-xs text-[#F6EFE1]">
+          Carving the island… {artProgress}%
+          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[#4A3628]">
+            <div className="h-full bg-[#E5B23E]" style={{ width: `${artProgress}%` }} />
+          </div>
+        </div>
+      )}
+
+      {/* Quiet bottom-left board summary line (studio only) */}
+      {board && !gameOverlay && (
         <div className="pointer-events-none absolute bottom-4 left-5 z-20 flex flex-wrap items-center gap-2 text-[11px] text-[#E6F4F9]/92 drop-shadow-[0_1px_2px_rgba(0,0,0,0.75)]">
           <span className="font-mono tabular-nums">{board.stats.hexCount} hexes</span>
           <span aria-hidden="true">·</span>

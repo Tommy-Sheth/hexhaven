@@ -1,3 +1,4 @@
+import type React from 'react';
 import { useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
@@ -361,12 +362,12 @@ export function GameHud({
 
   // Floating circular dock button style
   const dockBtn = (state: 'active' | 'ready' | 'disabled') =>
-    `group relative w-12 h-12 rounded-full flex flex-col items-center justify-center border-2 transition-transform duration-150 shrink-0 ${
+    `relative flex h-11 w-[172px] items-center gap-2 rounded-full border-2 pl-3 pr-3 transition-transform duration-150 ${
       state === 'active'
-        ? 'brass-btn scale-105 cursor-pointer ring-2 ring-[#FDE68A]/70'
+        ? 'brass-btn cursor-pointer ring-2 ring-[#FDE68A]/70'
         : state === 'ready'
-          ? 'bg-[#2C1D14] border-[#A87D4B] text-[#F6EFE1] hover:bg-[#3F2A1D] hover:border-[#E5B23E] hover:-translate-y-0.5 cursor-pointer shadow-[0_6px_14px_rgba(0,0,0,0.48)]'
-          : 'bg-[#1B120C]/90 border-[#4A3628] text-[#7D6B59] cursor-not-allowed opacity-65'
+          ? 'bg-[#2C1D14] border-[#E5B23E] text-[#F6EFE1] hover:-translate-x-1 cursor-pointer shadow-[0_6px_14px_rgba(0,0,0,0.48)]'
+          : 'bg-[#1B120C]/90 border-[#4A3628] text-[#8F7D69] cursor-not-allowed'
     }`;
 
   return (
@@ -1480,36 +1481,37 @@ export function GameHud({
             </div>
           </div>
         ) : (
-          <div className="pointer-events-auto flex items-end gap-1.5 px-2.5 pb-1.5 pt-2 rounded-2xl bg-[#1D130D]/[0.86] border border-[#7E5D3D]/75 shadow-[0_12px_30px_rgba(0,0,0,0.58)]">
-            {TRADE_RESOURCES.map((r) => (
-              <ResourcePlayingCard
+          <div className="pointer-events-auto flex items-end pb-1">
+            {TRADE_RESOURCES.map((r, i) => (
+              <div
                 key={r}
-                resource={r}
-                count={seatPlayer.resources[r]}
-                compact
-              />
+                className="hx-fan-card"
+                style={{ '--fan': i - 2 } as React.CSSProperties}
+              >
+                <ResourcePlayingCard resource={r} count={seatPlayer.resources[r]} />
+              </div>
             ))}
 
             {seatPlayer.devCards.length > 0 && (
-              <>
-                <div className="h-14 w-px bg-[#6B4F37]/70 mx-1 self-center" aria-hidden="true" />
-                <div className="flex items-end gap-1.5 max-w-[240px] overflow-x-auto pb-0.5 hexhaven-scroll">
-                  {seatPlayer.devCards.map((card) => {
-                    const playable =
-                      !seatPlayer.isBot && legal.playableDevCardIds.includes(card.id);
-                    const locked = card.boughtTurnNumber === game.turnNumber;
-                    return (
-                      <DevPlayingCard
-                        key={card.id}
-                        card={card}
-                        playable={playable}
-                        locked={locked}
-                        onClick={() => void handlePlayDevCard(card)}
-                      />
-                    );
-                  })}
-                </div>
-              </>
+              <div className="ml-5 flex items-end gap-1.5">
+                {[...new Set(seatPlayer.devCards.map((c) => c.type))].map((type) => {
+                  const group = seatPlayer.devCards.filter((c) => c.type === type);
+                  const ready = group.find(
+                    (c) => !seatPlayer.isBot && legal.playableDevCardIds.includes(c.id),
+                  );
+                  const card = ready ?? group[0];
+                  return (
+                    <DevPlayingCard
+                      key={type}
+                      card={card}
+                      count={group.length}
+                      playable={!!ready}
+                      locked={group.every((c) => c.boughtTurnNumber === game.turnNumber)}
+                      onClick={() => void handlePlayDevCard(card)}
+                    />
+                  );
+                })}
+              </div>
             )}
           </div>
         )}
@@ -1623,7 +1625,7 @@ export function GameHud({
 
         {/* Carved-Wood Circular Build & Trade Dock (only shown for human seats during build/trade phases) */}
         {(showBuildActions || showTradeAction) && (
-          <div className="pointer-events-auto flex items-center gap-2 px-1">
+          <div className="pointer-events-auto flex flex-col items-end gap-1.5">
             {showBuildActions && (
               <>
                 <button
@@ -1640,11 +1642,9 @@ export function GameHud({
                   )}
                 >
                   <Hammer className="w-4 h-4" />
-                  <span className="text-[8.5px] font-mono font-bold leading-none mt-0.5 tabular-nums">
-                    {seatPlayer.remainingPieces.roads}
-                  </span>
-                  <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute bottom-full mb-2 right-0 walnut-panel rounded-lg px-2 py-1 text-[10px] whitespace-nowrap flex flex-col items-end gap-0.5 z-50">
-                    <span className="font-bold text-[#FDE68A]">Build Road</span>
+                  
+                  <span className="flex flex-1 flex-col items-start gap-0.5 leading-none">
+                    <span className="text-[11px] font-bold">Build Road</span>
                     <BuildCostDots
                       costs={[
                         { res: 'wood', amount: 1 },
@@ -1652,6 +1652,7 @@ export function GameHud({
                       ]}
                     />
                   </span>
+                  <span className="font-mono text-[11px] font-bold tabular-nums opacity-80" title="Pieces left">{seatPlayer.remainingPieces.roads}</span>
                 </button>
 
                 <button
@@ -1670,11 +1671,9 @@ export function GameHud({
                   )}
                 >
                   <Home className="w-4 h-4" />
-                  <span className="text-[8.5px] font-mono font-bold leading-none mt-0.5 tabular-nums">
-                    {seatPlayer.remainingPieces.settlements}
-                  </span>
-                  <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute bottom-full mb-2 right-0 walnut-panel rounded-lg px-2 py-1 text-[10px] whitespace-nowrap flex flex-col items-end gap-0.5 z-50">
-                    <span className="font-bold text-[#FDE68A]">Settlement</span>
+                  
+                  <span className="flex flex-1 flex-col items-start gap-0.5 leading-none">
+                    <span className="text-[11px] font-bold">Settlement</span>
                     <BuildCostDots
                       costs={[
                         { res: 'wood', amount: 1 },
@@ -1684,6 +1683,7 @@ export function GameHud({
                       ]}
                     />
                   </span>
+                  <span className="font-mono text-[11px] font-bold tabular-nums opacity-80" title="Pieces left">{seatPlayer.remainingPieces.settlements}</span>
                 </button>
 
                 <button
@@ -1700,11 +1700,9 @@ export function GameHud({
                   )}
                 >
                   <Castle className="w-4 h-4" />
-                  <span className="text-[8.5px] font-mono font-bold leading-none mt-0.5 tabular-nums">
-                    {seatPlayer.remainingPieces.cities}
-                  </span>
-                  <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute bottom-full mb-2 right-0 walnut-panel rounded-lg px-2 py-1 text-[10px] whitespace-nowrap flex flex-col items-end gap-0.5 z-50">
-                    <span className="font-bold text-[#FDE68A]">Upgrade City</span>
+                  
+                  <span className="flex flex-1 flex-col items-start gap-0.5 leading-none">
+                    <span className="text-[11px] font-bold">Upgrade City</span>
                     <BuildCostDots
                       costs={[
                         { res: 'wheat', amount: 2 },
@@ -1712,6 +1710,7 @@ export function GameHud({
                       ]}
                     />
                   </span>
+                  <span className="font-mono text-[11px] font-bold tabular-nums opacity-80" title="Pieces left">{seatPlayer.remainingPieces.cities}</span>
                 </button>
 
                 <button
@@ -1724,9 +1723,9 @@ export function GameHud({
                   className={dockBtn(legal.canBuyDevCard ? 'ready' : 'disabled')}
                 >
                   <Award className="w-4 h-4" />
-                  <span className="text-[8px] font-semibold leading-none mt-0.5">Dev</span>
-                  <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute bottom-full mb-2 right-0 walnut-panel rounded-lg px-2 py-1 text-[10px] whitespace-nowrap flex flex-col items-end gap-0.5 z-50">
-                    <span className="font-bold text-[#FDE68A]">Buy Dev Card</span>
+                  
+                  <span className="flex flex-1 flex-col items-start gap-0.5 leading-none">
+                    <span className="text-[11px] font-bold">Buy Dev Card</span>
                     <BuildCostDots
                       costs={[
                         { res: 'sheep', amount: 1 },

@@ -175,14 +175,40 @@ const FRAG = /* glsl */ `
       if (below < 0.0) discard;
       float aspect = uRes.x / uRes.y;
       float dx = (ndc.x - uSunX) * aspect;
-      // broken golden path under the sun, widening towards the viewer
-      float ripple = smoothstep(0.42, 0.9, vnoise(p * vec2(2.4, 6.5) + vec2(uTime * 0.5, -uTime * 0.8)) * 0.7 + vnoise(p * 9.0 - uTime) * 0.4 + h0 * 0.5);
-      float path = exp(-pow(dx / (0.22 + below * 0.6), 2.0)) * exp(-below * 1.7);
-      gl_FragColor.rgb += vec3(1.0, 0.66, 0.20) * path * (0.12 + ripple * 0.85);
       float warm = exp(-below * 4.5);
-      gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.93, 0.53, 0.22), warm * 0.62);
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.93, 0.53, 0.22), warm * 0.55);
       float seam = exp(-below * 30.0);
       gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.98, 0.76, 0.36), seam);
+
+      // Sun glade: waves seen in perspective, so the dashes are long and thin and pack towards the horizon.
+      float sunR = min(0.5, aspect * 0.4);
+      float depth = 1.0 / (below * 0.9 + 0.055);
+      float wx = dx * depth;
+      float sway = (vnoise(vec2(depth * 2.3, uTime * 0.35)) - 0.5) * 0.09;
+      float n1 = vnoise(vec2(wx * 2.6 + uTime * 0.16, depth * 7.5 - uTime * 0.9));
+      float n2 = vnoise(vec2(wx * 6.5 - uTime * 0.3, depth * 17.0 + uTime * 1.3));
+      float n3 = vnoise(vec2(wx * 1.1, depth * 2.6 - uTime * 0.35));
+      float wave = n1 * 0.55 + n2 * 0.3 + n3 * 0.15 + h0 * 0.35;
+      float halfW = sunR * mix(0.72, 0.5, smoothstep(0.0, 0.35, below)) + max(0.0, below - 0.35) * 0.42;
+      float across = abs(dx + sway * (0.3 + below)) / halfW;
+      float core = exp(-across * across * 2.2);
+      float skirt = exp(-across * across * 0.4);
+      float reach = exp(-below * 0.5);
+      float crest = smoothstep(0.47, 0.68, wave);
+      float glint = smoothstep(0.63, 0.8, wave);
+      // dark troughs give the crests their contrast
+      gl_FragColor.rgb *= 1.0 - 0.3 * skirt * reach * (1.0 - smoothstep(0.36, 0.52, wave));
+      vec3 amber = vec3(1.0, 0.50, 0.08), gold = vec3(1.0, 0.80, 0.30), hot = vec3(1.0, 0.96, 0.74);
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, amber, clamp(crest * skirt * reach * 0.85, 0.0, 1.0));
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, gold, clamp(crest * core * reach * 1.15, 0.0, 1.0));
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, hot, glint * core * exp(-below * 0.6));
+      // the molten foot of the reflected disc, broken up by the swell
+      float foot = exp(-below * 11.0) * exp(-pow(abs(dx) / (sunR * 0.8), 4.0));
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, hot, foot * (0.5 + 0.5 * smoothstep(0.3, 0.6, wave)));
+      gl_FragColor.rgb += amber * core * reach * 0.16;
+      // the sea away from the glade falls off to a deep evening blue
+      float away = smoothstep(0.7, 2.4, across) * smoothstep(0.04, 0.5, below);
+      gl_FragColor.rgb *= mix(vec3(1.0), vec3(0.66, 0.72, 0.86), away);
       gl_FragColor.a = max(gl_FragColor.a, warm);
     }
   }
@@ -306,7 +332,7 @@ export function createSkyDome(): SkyDomeHandle {
         col = mix(col, disc, smoothstep(r + 0.008, r - 0.008, d));
 
         // the horizon haze swallows the foot of the disc
-        col = mix(col, rgb(252.0, 206.0, 104.0), exp(-p.y * 16.0) * 0.6);
+        col = mix(col, rgb(252.0, 206.0, 104.0), exp(-max(p.y, 0.0) * 16.0) * 0.6);
 
         float drift = sin(uTime * 0.021) * 0.05;
         vec3 ink = mix(rgb(176.0, 94.0, 28.0), rgb(226.0, 150.0, 40.0), smoothstep(0.0, 0.5, 0.5 - h));
@@ -318,6 +344,8 @@ export function createSkyDome(): SkyDomeHandle {
         cl = max(cl, 0.4 * streak(k, vec2(-r * 2.1 + drift, r * 0.75), r * 0.8, 0.012));
         col = mix(col, ink, cl * 0.9);
         col += (hash(vN * uRes) - 0.5) / 190.0;
+        // under the horizon this is only what shows through clear water past the seabed: keep it sea-coloured
+        col = mix(col, rgb(22.0, 112.0, 158.0), smoothstep(0.0, -0.12, p.y));
         gl_FragColor = vec4(col, 1.0);
       }`,
   });
