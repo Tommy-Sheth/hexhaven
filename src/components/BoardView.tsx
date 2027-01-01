@@ -577,11 +577,6 @@ export function BoardView({
             );
           })()}
 
-          {maps.topPipSet.has(hoveredVertex.id) && (
-            <div className="mt-1.5 text-[11px] font-semibold text-[#9A650B]">
-              Highest-pip intersection on this board
-            </div>
-          )}
         </div>
       )}
 
@@ -628,10 +623,6 @@ export function BoardView({
           <span aria-hidden="true">·</span>
           <span className="font-mono tabular-nums">
             {board.stats.portCount} ports ({board.stats.distinctPortVertexCount} vertices)
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">
-            Peak {board.stats.topPipValue} pips
           </span>
         </div>
       )}

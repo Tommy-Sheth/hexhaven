@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { createAmbientKit } from './ambient';
 import type { BoardState, Hex, ResourceType } from '../../types';
+import { paintGround, type GroundPaint } from './groundPainter';
 import { createCoastMaterial, createHexGroundMaterial, PAD_RADIUS, SEAM_START, type HexGroundMaterial } from './materials';
 import type { ArtKit } from './modelRegistry';
 import { clamp01, fbm, mix, noise2, ridged, sdHex, seededRng, smoothstep, waterlineOffset } from './noise';
@@ -51,13 +52,13 @@ interface Relief {
 /** Height field per tile, in world units, over hex-normalised coordinates. */
 /** Same-type tiles get their own landform: every other one is mirrored, each has its own height. */
 function variedRelief(res: ResourceType, seed: string, v: number): Relief {
-  const base = createRelief(res, seed);
+  const base = createRelief(res, seed, v);
   const m = res !== 'desert' && v % 2 ? -1 : 1;
   const s = [1, 0.84, 1.16, 0.92, 1.08, 0.76][v % 6];
   return { peaks: base.peaks.map((p) => ({ ...p, x: m * p.x })), height: (x, z) => base.height(m * x, z) * s };
 }
 
-function createRelief(res: ResourceType, seed: string): Relief {
+function createRelief(res: ResourceType, seed: string, variant: number): Relief {
   const rng = seededRng(`relief::${seed}`);
   const ox = rng() * 50;
   const oz = rng() * 50;
@@ -65,56 +66,43 @@ function createRelief(res: ResourceType, seed: string): Relief {
     smoothstep(PAD_RADIUS, padOut, Math.hypot(x, z)) * (1 - smoothstep(0.66, SEAM_START, hexNorm(x, z)));
   const peaks: Relief['peaks'] = [];
 
-  if (res === 'ore') {
-    // A range across the back of the tile: summit behind the number, shoulders falling away to the
-    // sides, open scree in front. The number stands in a valley mouth, not a crater.
-    const lean = (rng() - 0.5) * 0.24;
-    const defs = [
-      { x: lean, z: -0.5, h: 1.18 + rng() * 0.2, w: 0.5 },
-      { x: -0.46 + rng() * 0.08, z: -0.33, h: 0.72 + rng() * 0.22, w: 0.42 },
-      { x: 0.46 - rng() * 0.08, z: -0.3, h: 0.62 + rng() * 0.22, w: 0.4 },
-      { x: lean + (rng() < 0.5 ? -0.25 : 0.25), z: -0.58, h: 0.72 + rng() * 0.2, w: 0.3 },
-    ];
-    for (const p of defs) peaks.push({ x: p.x, z: p.z, r: p.w * 0.6 });
+  if (res === 'ore' || res === 'brick') {
+    // Rounded landforms set inside the tile: every flank is back to flat ground before the footpath.
+    const ore = res === 'ore';
+    const layouts: Array<Array<[number, number, number, number]>> = ore
+      ? [ // x, z, height, radius
+        [[0.02, -0.5, 1.1, 0.34], [-0.4, -0.34, 0.66, 0.28], [0.42, -0.3, 0.56, 0.27]],
+        [[-0.36, -0.38, 1.15, 0.36], [0.22, -0.54, 0.6, 0.27], [0.55, 0.02, 0.34, 0.2]],
+        [[-0.46, -0.2, 0.86, 0.29], [0.4, -0.4, 0.98, 0.33], [0.0, -0.58, 0.46, 0.22]],
+      ]
+      : [
+        [[0.0, -0.5, 0.92, 0.36], [-0.34, -0.4, 0.66, 0.3], [0.34, -0.4, 0.56, 0.3]],
+        [[-0.46, -0.22, 0.86, 0.33], [0.46, -0.26, 0.7, 0.31], [0.08, -0.56, 0.42, 0.24]],
+        [[0.36, -0.38, 1.0, 0.37], [-0.5, 0.06, 0.4, 0.24], [-0.24, -0.52, 0.5, 0.26]],
+      ];
+    const defs = layouts[variant % layouts.length].map(([x, z, h, r]) => ({ x: x + (rng() - 0.5) * 0.08, z: z + (rng() - 0.5) * 0.06, h: h * (0.9 + rng() * 0.2), r }));
+    for (const p of defs) peaks.push({ x: p.x, z: p.z, r: p.r * 0.7 });
     return {
       peaks,
       height: (x, z) => {
-        const env = smoothstep(PAD_RADIUS, 0.47, Math.hypot(x, z)) * (1 - smoothstep(0.54, 0.86, hexNorm(x, z))) * (1 - smoothstep(-0.1, 0.16, z));
+        const env = smoothstep(PAD_RADIUS, 0.47, Math.hypot(x, z)) * (1 - smoothstep(0.6, 0.85, hexNorm(x, z)));
         if (env <= 0) return 0;
-        const wx = x + (noise2(x * 5 + ox, z * 5 + oz) - 0.5) * 0.18;
-        const wz = z + (noise2(x * 5 + oz, z * 5 + ox) - 0.5) * 0.18;
-        let m = 0;
+        const wx = x + (noise2(x * 5 + ox, z * 5 + oz) - 0.5) * 0.14;
+        const wz = z + (noise2(x * 5 + oz, z * 5 + ox) - 0.5) * 0.14;
+        let h = 0;
         for (const p of defs) {
-          const d = Math.hypot(wx - p.x, wz - p.z) / p.w;
-          const c = p.h * Math.pow(Math.max(0, 1 - d), 1.1);
-          m = Math.max(m, c) + Math.min(m, c) * 0.24;
+          const d = Math.min(1, Math.hypot(wx - p.x, wz - p.z) / p.r);
+          // pointed for mountains, domed for clay hills; both meet the ground with zero slope
+          const c = p.h * (ore ? Math.pow(1 - d, 1.5) : Math.pow(1 - d * d, 2));
+          h = Math.max(h, c) + Math.min(h, c) * 0.25;
         }
-        const rg = ridged(x * 3.6 + ox, z * 3.6 + oz, 3);
-        let h = m * (0.62 + rg * 0.85) + rg * 0.05;
-        const st = h * 5.2 + noise2(x * 7 + ox, z * 7) * 0.9;
-        const fr = st - Math.floor(st);
-        h = mix(h, (Math.floor(st) + smoothstep(0.52, 0.98, fr)) / 5.2, 0.34 * smoothstep(0.1, 0.35, h));
+        if (ore) h *= 0.68 + ridged(x * 3.6 + ox, z * 3.6 + oz, 3) * 0.72;
+        else {
+          const st = h * 7 + noise2(x * 6 + ox, z * 6) * 0.8;
+          const fr = st - Math.floor(st);
+          h = mix(h, (Math.floor(st) + smoothstep(0.5, 0.95, fr)) / 7, 0.55 * smoothstep(0.06, 0.2, h));
+        }
         return Math.max(0, h) * env;
-      },
-    };
-  }
-
-  if (res === 'brick') {
-    // A hillside being quarried: benches step up towards one high face at the back, flat floor in front.
-    const skew = (rng() - 0.5) * 0.4;
-    return {
-      peaks: [{ x: skew, z: -0.62, r: 0.25 }],
-      height: (x, z) => {
-        const env = smoothstep(PAD_RADIUS, 0.45, Math.hypot(x, z)) * (1 - smoothstep(0.56, 0.86, hexNorm(x, z)));
-        if (env <= 0) return 0;
-        const depth = -z + x * skew + (fbm(x * 2.4 + ox, z * 2.4 + oz, 3) - 0.5) * 0.55;
-        const rise = smoothstep(0.02, 0.56, depth);
-        const flute = (noise2(x * 13 + ox, z * 3 + oz) - 0.5) * 0.2;
-        const st = clamp01(rise + flute * rise) * 4;
-        const fr = st - Math.floor(st);
-        const step = (Math.floor(st) + smoothstep(0.62, 0.95, fr)) / 4;
-        const rubble = (noise2(x * 7 + oz, z * 7 + ox) - 0.5) * 0.05 * smoothstep(0, 0.2, depth + 0.3);
-        return Math.max(0, step * 0.7 + rise * 0.06 + rubble) * smoothstep(0, 0.2, env);
       },
     };
   }
@@ -485,6 +473,7 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
     return mesh;
   };
 
+  const paints: GroundPaint[] = [];
   const seen: Partial<Record<ResourceType, number>> = {};
   for (const hex of board.hexes) {
     const v = seen[hex.resource] ?? 0;
@@ -495,6 +484,8 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
     const rng = seededRng(seed);
     const res = hex.resource;
     const relief = variedRelief(res, seed, v);
+    const paint = paintGround(kit, res, seed, v);
+    paints.push(paint);
     const occluders: Occluder[] = [];
     const group = new THREE.Group();
     group.position.set(hx, HEX_TOP_Y, hz);
@@ -685,7 +676,7 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
       }
       if (style === 2) for (const [x, z, s] of [[-0.55, -0.22, 1.15], [0.54, -0.3, 1.3], [0.56, 0.28, 0.95], [-0.3, -0.62, 1]]) mound(x, z, s, props.flat.hay);
       if (style === 3) for (const [x, z] of [[0.42, -0.05], [0.56, 0.12], [0.4, 0.3], [0.6, -0.24]]) mound(x * side, z, 0.62, props.flat.hay);
-      const px = kit.tiles.wheat.pixels;
+      const px = paint.pixels;
       const crop: Inst[] = [];
       const step = 0.05;
       for (let gx = -0.9; gx < 0.9; gx += step) {
@@ -815,7 +806,7 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
     const k = 0.98 + rng() * 0.04;
     const [cr, cg, cb] = [[1, 1, 1], [1.12, 1.04, 0.86], [0.85, 0.93, 1.03], [1.05, 0.92, 0.84], [0.92, 1.08, 0.9], [1.14, 1.12, 1.08]][v % 6];
     const tileTint = new THREE.Color(k * cr, k * cg, k * cb);
-    const mat = createHexGroundMaterial(kit, res, R, tileTint);
+    const mat = createHexGroundMaterial(kit, res, R, tileTint, paint);
     const geo = createHexGeometry(R, RINGS[res], relief, occluders);
     geos.push(geo);
     mats.push(mat);
@@ -1058,6 +1049,7 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
       for (const m of instanced) m.dispose();
       for (const g of geos) g.dispose();
       for (const m of mats) m.dispose();
+      for (const p of paints) p.dispose();
     },
   };
 }

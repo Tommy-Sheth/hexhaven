@@ -437,8 +437,24 @@ export function Board3D({
     controls.maxDistance = 62;
     controls.minPolarAngle = 0.12;
     controls.maxPolarAngle = Math.PI * 0.45;
+    // panning slides along the sea and stays near the island: it can never dip the camera to the waterline
+    controls.screenSpacePanning = false;
     controls.target.set(0, 0.35, 0);
     controls.update();
+    const keepOverIsland = () => {
+      const t = controls.target;
+      const len = Math.hypot(t.x, t.z);
+      const k = len > 6 ? 6 / len : 1;
+      const dx = t.x * k - t.x;
+      const dz = t.z * k - t.z;
+      const dy = 0.35 - t.y;
+      if (!dx && !dz && Math.abs(dy) < 1e-4) return;
+      t.set(t.x + dx, 0.35, t.z + dz);
+      camera.position.x += dx;
+      camera.position.y += dy;
+      camera.position.z += dz;
+    };
+    controls.addEventListener('change', keepOverIsland);
     controlsRef.current = controls;
 
     (window as unknown as { __hxView?: (az: number, el: number, dist: number, tx?: number, tz?: number) => void }).__hxView = (az, el, dist, tx = 0, tz = 0) => {
@@ -779,8 +795,10 @@ export function Board3D({
           tokens.updateBoats(elapsed);
 
           for (const wm of terrain.windmills) {
-            // a slow, heavy turn with a gentle gust (about 3 rpm)
-            wm.blades.rotation.z = -(elapsed * 0.32 + 0.12 * Math.sin(elapsed * 0.45 + wm.phase) + wm.phase);
+            // a slow, heavy turn with a gentle gust (about 1.5 rpm)
+            wm.blades.rotation.z = -(elapsed * 0.16 + 0.05 * Math.sin(elapsed * 0.4 + wm.phase) + wm.phase);
+            // the cap turns with the viewer so the sails are never seen edge-on
+            if (wm.blades.parent) wm.blades.parent.rotation.y = Math.atan2(camera.position.x - controls.target.x, camera.position.z - controls.target.z);
           }
 
           if (gameplayRef.current) {
@@ -1176,11 +1194,6 @@ export function Board3D({
             );
           })()}
 
-          {maps.topPipSet.has(hoveredVertex.id) && (
-            <div className="mt-1.5 text-[11px] font-semibold text-[#9A650B]">
-              Highest-pip intersection on this board
-            </div>
-          )}
         </div>
       )}
 
@@ -1236,10 +1249,6 @@ export function Board3D({
           <span aria-hidden="true">·</span>
           <span className="font-mono tabular-nums">
             {board.stats.portCount} ports ({board.stats.distinctPortVertexCount} vertices)
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">
-            Peak {board.stats.topPipValue} pips
           </span>
           <span aria-hidden="true">·</span>
           <span>Drag to orbit · Scroll to zoom</span>

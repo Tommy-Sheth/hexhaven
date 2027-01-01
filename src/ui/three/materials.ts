@@ -70,9 +70,9 @@ export interface HexGroundMaterial extends THREE.MeshStandardMaterial {
   userData: { biome: ResourceType; uLift: { value: number }; uDim: { value: number }; uGlow: { value: number } };
 }
 
-export function createHexGroundMaterial(kit: ArtKit, biome: ResourceType, hexRadius: number, tint: THREE.Color): HexGroundMaterial {
+export function createHexGroundMaterial(kit: ArtKit, biome: ResourceType, hexRadius: number, tint: THREE.Color, own?: { map: THREE.Texture; normal: THREE.Texture }): HexGroundMaterial {
   const look = LOOK[biome];
-  const paint = kit.tiles[biome];
+  const paint = own ?? kit.tiles[biome];
   const mat = new THREE.MeshStandardMaterial({
     map: paint.map,
     normalMap: paint.normal,
