@@ -67,7 +67,7 @@ const LOOK: Record<ResourceType, BiomeLook> = {
 };
 
 export interface HexGroundMaterial extends THREE.MeshStandardMaterial {
-  userData: { uLift: { value: number }; uDim: { value: number }; uGlow: { value: number } };
+  userData: { biome: ResourceType; uLift: { value: number }; uDim: { value: number }; uGlow: { value: number } };
 }
 
 export function createHexGroundMaterial(kit: ArtKit, biome: ResourceType, hexRadius: number, tint: THREE.Color): HexGroundMaterial {
@@ -96,7 +96,7 @@ export function createHexGroundMaterial(kit: ArtKit, biome: ResourceType, hexRad
     uSlope: { value: new THREE.Vector4(look.slope[0], look.slope[1], look.lift[0], look.lift[1]) },
     uSnow: { value: look.snow },
   };
-  mat.userData = { uLift: uniforms.uLift, uDim: uniforms.uDim, uGlow: uniforms.uGlow };
+  mat.userData = { biome, uLift: uniforms.uLift, uDim: uniforms.uDim, uGlow: uniforms.uGlow };
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uniforms);
     sh.vertexShader = sh.vertexShader

@@ -53,6 +53,9 @@ const VERT = /* glsl */ `
 
 const FRAG = /* glsl */ `
   uniform float uTime;
+  uniform float uHorizon;
+  uniform float uSunX;
+  uniform vec2 uRes;
   uniform vec3 uSunDir;
   uniform vec2 uHexCenters[30];
   uniform int uHexCount;
@@ -123,7 +126,7 @@ const FRAG = /* glsl */ `
     float depth = max(0.0, off * 0.30 + off * off * 0.07);
 
     // Absorption: clear -> turquoise -> deep blue
-    vec3 shallow = vec3(0.16, 0.70, 0.66), mid = vec3(0.035, 0.42, 0.56), deep = vec3(0.012, 0.155, 0.335), abyss = vec3(0.008, 0.10, 0.25);
+    vec3 shallow = vec3(0.09, 0.50, 0.55), mid = vec3(0.018, 0.25, 0.43), deep = vec3(0.008, 0.115, 0.28), abyss = vec3(0.012, 0.09, 0.22);
     float patchy = fbm(p * 0.35 + 3.0);
     float d2 = depth * (0.88 + patchy * 0.28);
     vec3 col = mix(shallow, mid, 1.0 - exp(-d2 * 1.25));
@@ -139,11 +142,11 @@ const FRAG = /* glsl */ `
     // Sky mirror and a narrow sun path
     vec3 Rf = reflect(-V, N);
     float up = clamp(Rf.y, 0.0, 1.0);
-    vec3 sky = mix(vec3(0.66, 0.80, 0.90), vec3(0.20, 0.44, 0.74), pow(up, 0.55));
+    vec3 sky = mix(vec3(0.95, 0.46, 0.14), vec3(0.16, 0.28, 0.55), pow(up, 0.38));
     float fr = 0.02 + 0.98 * pow(1.0 - max(0.0, dot(N, V)), 5.0);
     col = mix(col, sky, clamp(fr * 1.15, 0.0, 0.85));
     float s = max(0.0, dot(Rf, L));
-    col += vec3(1.0, 0.90, 0.72) * (pow(s, 260.0) * 1.6 + pow(s, 40.0) * 0.10);
+    col += vec3(1.0, 0.62, 0.28) * (pow(s, 260.0) * 1.1 + pow(s, 40.0) * 0.07);
 
     // Surf: a washing edge, then two thin breaking lines that travel shoreward and break into lace
     float lace = fbm(p * 5.2 + vec2(uTime * 0.12, -uTime * 0.09));
@@ -161,18 +164,34 @@ const FRAG = /* glsl */ `
     // sparse whitecaps on the open sea
     col += vec3(0.30, 0.34, 0.36) * smoothstep(0.055, 0.075, vH) * smoothstep(0.62, 0.80, lace) * smoothstep(3.0, 7.0, off) * 0.5;
 
-    col = mix(col, vec3(0.60, 0.755, 0.87), smoothstep(60.0, 190.0, far));
     float alpha = clamp(max(0.30 + 0.70 * (1.0 - exp(-depth * 2.6)), foam) + fr * 0.4, 0.0, 1.0);
-    alpha = mix(alpha, 1.0, smoothstep(1.0, 2.3, off)); // the modelled shelf ends out there
+    alpha = mix(alpha, 1.0, smoothstep(1.0, 2.3, off));
     gl_FragColor = vec4(col, alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
+    {
+      vec2 ndc = gl_FragCoord.xy / uRes * 2.0 - 1.0;
+      float below = uHorizon - ndc.y;
+      if (below < 0.0) discard;
+      float aspect = uRes.x / uRes.y;
+      float dx = (ndc.x - uSunX) * aspect;
+      // broken golden path under the sun, widening towards the viewer
+      float ripple = smoothstep(0.42, 0.9, vnoise(p * vec2(2.4, 6.5) + vec2(uTime * 0.5, -uTime * 0.8)) * 0.7 + vnoise(p * 9.0 - uTime) * 0.4 + h0 * 0.5);
+      float path = exp(-pow(dx / (0.22 + below * 0.6), 2.0)) * exp(-below * 1.7);
+      gl_FragColor.rgb += vec3(1.0, 0.66, 0.20) * path * (0.12 + ripple * 0.85);
+      float warm = exp(-below * 4.5);
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.93, 0.53, 0.22), warm * 0.62);
+      float seam = exp(-below * 30.0);
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.98, 0.76, 0.36), seam);
+      gl_FragColor.a = max(gl_FragColor.a, warm);
+    }
   }
 `;
 
 export function createMediterraneanOcean(): OceanHandle {
   const uniforms = {
     uTime: { value: 0 },
+    ...horizonUniforms,
     uSunDir: { value: KEY_LIGHT_DIRECTION.clone() },
     uHexCenters: { value: Array.from({ length: MAX_HEX_UNIFORMS }, () => new THREE.Vector2(9999, 9999)) },
     uHexCount: { value: 0 },
@@ -233,43 +252,79 @@ export function skySunAzimuth(tex: THREE.DataTexture): number {
   return sum > 0 ? Math.atan2(sy, sx) : 0;
 }
 
-/** Visible sky: the HDR photo above the horizon, melting into the sea haze below it. */
-export function createSkyDome(hdr: THREE.Texture | null, rotation: number): SkyDomeHandle {
-  const uniforms = {
-    uTime: { value: 0 },
-    uSky: { value: hdr },
-    uHas: { value: hdr ? 1 : 0 },
-    uRot: { value: rotation },
-    uSunDir: { value: KEY_LIGHT_DIRECTION.clone() },
-  };
-  const geo = new THREE.SphereGeometry(280, 48, 32);
+/** Screen height (NDC) of the painted horizon, and the sun's screen x; shared by sky and sea. */
+export const horizonUniforms = {
+  uHorizon: { value: 0.34 },
+  uSunX: { value: 0 },
+  uRes: { value: new THREE.Vector2(1, 1) },
+};
+
+/**
+ * Sunset backdrop drawn in screen space: crimson zenith, orange to gold horizon, a huge half-set sun
+ * and thin dark cloud streaks. The sea fades into it at the same horizon line.
+ */
+export function createSkyDome(): SkyDomeHandle {
+  const uniforms = { uTime: { value: 0 }, ...horizonUniforms };
+  const geo = new THREE.PlaneGeometry(2, 2);
   const mat = new THREE.ShaderMaterial({
     uniforms,
-    side: THREE.BackSide,
     depthWrite: false,
-    vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    depthTest: false,
+    vertexShader: 'varying vec2 vN; void main(){ vN = position.xy; gl_Position = vec4(position.xy, 0.999, 1.0); }',
     fragmentShader: /* glsl */ `
-      uniform sampler2D uSky; uniform float uHas; uniform float uRot; uniform vec3 uSunDir; uniform float uTime;
-      varying vec3 vD;
+      uniform float uTime; uniform float uHorizon; uniform float uSunX; uniform vec2 uRes;
+      varying vec2 vN;
+      float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+      float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+      vec3 rgb(float r, float g, float b) { return vec3(r, g, b) / 255.0; }
+      // one wind-drawn cloud: a thin blade, thick at one end, with a torn edge
+      float streak(vec2 p, vec2 c, float len, float th) {
+        vec2 q = p - c;
+        float u = q.x / len;
+        if (abs(u) >= 1.0) return 0.0;
+        float taper = pow(1.0 - u * u, 1.4) * (0.55 + 0.45 * smoothstep(-1.0, 0.8, u));
+        float tear = vn(vec2(q.x * 14.0 - uTime * 0.05, q.y * 60.0)) - 0.5;
+        float w = th * taper * (1.0 + tear * 0.9);
+        return smoothstep(w, w * 0.25, abs(q.y + tear * th * 0.6)) * smoothstep(0.0, 0.08, taper);
+      }
       void main() {
-        vec3 d = normalize(vD);
-        vec3 haze = vec3(0.60, 0.755, 0.87);
-        vec3 col = mix(haze, vec3(0.17, 0.42, 0.74), smoothstep(0.0, 0.7, d.y));
-        if (uHas > 0.5) {
-          float a = atan(d.z, d.x) + uRot;
-          vec2 uv = vec2(fract(a * 0.15915494 + 0.5), asin(clamp(max(d.y, 0.01), -1.0, 1.0)) * 0.31830989 + 0.5);
-          col = textureLod(uSky, uv, 0.0).rgb * 0.95;
-        }
-        col += vec3(1.0, 0.85, 0.6) * pow(max(0.0, dot(d, normalize(uSunDir))), 40.0) * 0.25;
-        col = mix(haze, col, smoothstep(0.0, 0.16, d.y));
+        float aspect = uRes.x / uRes.y;
+        vec2 p = vec2(vN.x * aspect, vN.y - uHorizon);
+        float h = clamp(p.y / max(0.25, 1.0 - uHorizon), 0.0, 1.0);
+        vec3 col = mix(rgb(250.0, 196.0, 88.0), rgb(242.0, 146.0, 46.0), smoothstep(0.0, 0.2, h));
+        col = mix(col, rgb(212.0, 92.0, 31.0), smoothstep(0.18, 0.5, h));
+        col = mix(col, rgb(174.0, 48.0, 27.0), smoothstep(0.48, 0.76, h));
+        col = mix(col, rgb(142.0, 28.0, 25.0), smoothstep(0.74, 1.0, h));
+
+        vec2 s = vec2(p.x - uSunX * aspect, p.y - 0.02);
+        float r = min(0.5, aspect * 0.4);
+        float d = length(s);
+        col += rgb(255.0, 170.0, 50.0) * (exp(-max(0.0, d - r) * 5.5) * 0.42 + exp(-max(0.0, d - r) * 1.5) * 0.14);
+        vec3 disc = mix(rgb(255.0, 214.0, 86.0), rgb(255.0, 243.0, 142.0), smoothstep(-0.05, 0.5, s.y));
+        disc = mix(disc, rgb(255.0, 226.0, 104.0), smoothstep(0.72, 1.0, d / r));
+        col = mix(col, disc, smoothstep(r + 0.008, r - 0.008, d));
+
+        // the horizon haze swallows the foot of the disc
+        col = mix(col, rgb(252.0, 206.0, 104.0), exp(-p.y * 16.0) * 0.6);
+
+        float drift = sin(uTime * 0.021) * 0.05;
+        vec3 ink = mix(rgb(176.0, 94.0, 28.0), rgb(226.0, 150.0, 40.0), smoothstep(0.0, 0.5, 0.5 - h));
+        vec2 k = vec2(p.x - uSunX * aspect, p.y);
+        float cl = streak(k, vec2(0.34 + drift, r * 0.64), r * 0.78, 0.030);
+        cl = max(cl, streak(k, vec2(-r * 0.62 - drift, r * 0.22), r * 0.66, 0.022));
+        cl = max(cl, streak(k, vec2(r * 0.18 + drift, r * 0.56), r * 0.34, 0.011));
+        cl = max(cl, 0.5 * streak(k, vec2(r * 2.0 - drift, r * 0.4), r * 0.7, 0.014));
+        cl = max(cl, 0.4 * streak(k, vec2(-r * 2.1 + drift, r * 0.75), r * 0.8, 0.012));
+        col = mix(col, ink, cl * 0.9);
+        col += (hash(vN * uRes) - 0.5) / 190.0;
         gl_FragColor = vec4(col, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
       }`,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'mediterranean_sky';
   mesh.renderOrder = -10;
+  mesh.frustumCulled = false;
   mesh.raycast = () => {};
   return { mesh, uniforms, dispose: () => { geo.dispose(); mat.dispose(); } };
 }

@@ -27,7 +27,7 @@ import { createPropKit, type PropKit } from './three/props';
 import { createLetteringKit, type LetteringKit } from './three/textures';
 import {
   createMediterraneanOcean,
-  createSkyDome,
+  createSkyDome, horizonUniforms,
   KEY_LIGHT_DIRECTION,
   skySunAzimuth,
   type OceanHandle,
@@ -198,9 +198,9 @@ export function Board3D({
     const half = Math.tan(THREE.MathUtils.degToRad((cam?.fov ?? 35) / 2));
     const top = preset === 'topdown';
     // vertical extent shrinks with the viewing angle; horizontal extent limits narrow windows
-    const dist = Math.max((radius * (top ? 1.0 : 0.845)) / half, (radius * 0.99) / (half * aspect));
+    const dist = Math.max((radius * (top ? 1.0 : 1.08)) / half, (radius * 0.99) / (half * aspect));
     _camGoalTarget.set(0, 0.3, top ? 0 : radius * 0.035);
-    const el = THREE.MathUtils.degToRad(top ? 87.5 : 51);
+    const el = THREE.MathUtils.degToRad(top ? 87.5 : 37);
     const az = top ? 0 : 0.1;
     _camGoalPos.set(
       _camGoalTarget.x + Math.sin(az) * Math.cos(el) * dist,
@@ -417,8 +417,8 @@ export function Board3D({
     mount.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    (window as unknown as { __hxScene?: THREE.Scene }).__hxScene = scene; // DEBUGHOOK
     scene.background = new THREE.Color(0x5faed1);
+    (window as unknown as { __hxScene?: THREE.Scene }).__hxScene = scene; // DEBUGHOOK
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(
@@ -444,6 +444,7 @@ export function Board3D({
 
     (window as unknown as { __hxView?: (az: number, el: number, dist: number, tx?: number, tz?: number) => void }).__hxView = (az, el, dist, tx = 0, tz = 0) => {
       camTransitionRef.current = false;
+      controls.minDistance = Math.min(controls.minDistance, dist);
       controls.target.set(tx, 0.3, tz);
       camera.position.set(tx + Math.sin(az) * Math.cos(el) * dist, 0.3 + Math.sin(el) * dist, tz + Math.cos(az) * Math.cos(el) * dist);
     };
@@ -453,7 +454,7 @@ export function Board3D({
     controls.addEventListener('start', handleControlsStart);
 
     // One warm sun casts every shadow; the photographed sky supplies all fill light.
-    const sunLight = new THREE.DirectionalLight(0xffe2b8, 3.35);
+    const sunLight = new THREE.DirectionalLight(0xffcf94, 3.3);
     sunLight.position.copy(KEY_LIGHT_DIRECTION).multiplyScalar(42);
     sunLight.castShadow = !isSoftwareGl;
     sunLight.shadow.mapSize.set(4096, 4096);
@@ -464,8 +465,12 @@ export function Board3D({
     sunLight.shadow.radius = 2.2;
     scene.add(sunLight);
     sunLightRef.current = sunLight;
-    const bounce = new THREE.HemisphereLight(0xbfdcf5, 0x8a7a58, 0.42);
+    const bounce = new THREE.HemisphereLight(0xffc49a, 0x55607a, 0.5);
     scene.add(bounce);
+    // low orange rim from the setting sun behind the island
+    const rim = new THREE.DirectionalLight(0xff8a2e, 1.5);
+    rim.position.set(0, 9, -40);
+    scene.add(rim);
 
     const ocean = createMediterraneanOcean();
     scene.add(ocean.mesh);
@@ -490,15 +495,15 @@ export function Board3D({
       let turn = 0;
       if (art.sky) {
         // rotate the photographed sky so its sun stands where our sun stands
-        turn = skySunAzimuth(art.sky) + Math.PI - Math.atan2(KEY_LIGHT_DIRECTION.z, KEY_LIGHT_DIRECTION.x);
+        turn = 0.9;
         const pmrem = new THREE.PMREMGenerator(renderer);
         envTarget = pmrem.fromEquirectangular(art.sky);
         pmrem.dispose();
         scene.environment = envTarget.texture;
         scene.environmentRotation.set(0, turn, 0);
-        scene.environmentIntensity = 0.62;
+        scene.environmentIntensity = 0.5;
       } else bounce.intensity = 1.5;
-      const sky = createSkyDome(art.sky, turn);
+      const sky = createSkyDome();
       scene.add(sky.mesh);
       skyRef.current = sky;
       const props = createPropKit(art);
@@ -937,6 +942,24 @@ export function Board3D({
       // Shadows follow the animation at a third of the frame rate: invisible at this scale, a large saving
       if (!isSoftwareGl && (frameNo % 3 === 0 || camTransitionRef.current)) renderer.shadowMap.needsUpdate = true;
       frameNo += 1;
+      {
+        // The sunset is composed in screen space: keep the island below a horizon that rises out of
+        // frame as the player tilts towards top-down.
+        const dx = camera.position.x - controls.target.x;
+        const dz = camera.position.z - controls.target.z;
+        const el = Math.atan2(camera.position.y - controls.target.y, Math.hypot(dx, dz));
+        const az = Math.atan2(dx, dz);
+        renderer.getDrawingBufferSize(horizonUniforms.uRes.value);
+        const { x: w, y: h } = horizonUniforms.uRes.value;
+        const tilt = THREE.MathUtils.smoothstep(el, 0.75, 1.25);
+        horizonUniforms.uHorizon.value = 0.37 + tilt * 1.34;
+        const halfW = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
+        horizonUniforms.uSunX.value = Math.cos(az) > 0.2 ? Math.tan(az) / halfW : az > 0 ? 3 : -3;
+        const offset = -Math.round(0.15 * (1 - tilt) * h);
+        if (!camera.view || camera.view.offsetY !== offset || camera.view.fullWidth !== w || camera.view.fullHeight !== h) {
+          camera.setViewOffset(w, h, 0, offset, w, h);
+        }
+      }
       renderer.render(scene, camera);
 
       // Hold 60 fps on weak GPUs by lowering resolution in small steps instead of dropping effects

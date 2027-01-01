@@ -212,7 +212,7 @@ function frondTexture(): THREE.CanvasTexture {
       const x = 8 + i * 4.7;
       const l = 42 * Math.sin(Math.min(1, (x + 30) / 120) * Math.PI * 0.5) * (1 - Math.pow(x / 262, 3));
       for (const sd of [-1, 1]) {
-        c.strokeStyle = `hsl(${82 + (i % 5) * 4} 42% ${28 + (i % 4) * 5}%)`;
+        c.strokeStyle = `hsl(${74 + ((i * 7) % 5) * 3} 34% ${21 + ((i * 5) % 7) * 1.6}%)`;
         c.lineWidth = 3;
         c.beginPath();
         c.moveTo(x, 48);
