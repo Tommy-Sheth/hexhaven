@@ -467,6 +467,13 @@ export function getStealCandidateIds(
   return [...seen];
 }
 
+/** Whose turn it is to take actions: the paired "player 2" during their part, otherwise the active player. */
+export function turnActorId(
+  state: Pick<GameState, 'activePlayerId' | 'isPairedTurn' | 'pairedPartnerId'>,
+): string | null {
+  return state.isPairedTurn && state.pairedPartnerId ? state.pairedPartnerId : state.activePlayerId;
+}
+
 export function getLegalActions(state: GameState, playerId: string): LegalActions {
   const player = state.players.find((p) => p.id === playerId);
   const empty: LegalActions = {
@@ -503,6 +510,7 @@ export function getLegalActions(state: GameState, playerId: string): LegalAction
 
   const portRates = getPlayerPortRates(state.board, playerId);
   const isActive = state.activePlayerId === playerId;
+  const isTurnActor = turnActorId(state) === playerId;
   const openOffer =
     state.activeTradeOffer && state.activeTradeOffer.status === 'open'
       ? state.activeTradeOffer
@@ -525,14 +533,15 @@ export function getLegalActions(state: GameState, playerId: string): LegalAction
     state.turnPhase === 'MAIN_PHASE' && isActive && openOffer !== null;
 
   const playableDevCardIds =
-    isActive &&
+    turnActorId(state) === playerId &&
     !player.devCardPlayedThisTurn &&
-    (state.turnPhase === 'PRE_ROLL' || state.turnPhase === 'MAIN_PHASE')
+    (state.turnPhase === 'PRE_ROLL' ||
+      state.turnPhase === 'MAIN_PHASE' ||
+      state.turnPhase === 'PAIRED_PLAYER_PHASE')
       ? player.devCards
           .filter((c) => {
             if (c.type === 'victory-point') return false;
             if (c.boughtTurnNumber === state.turnNumber) return false;
-            if (state.turnPhase === 'PRE_ROLL' && c.type !== 'knight') return false;
             if (c.type === 'road-building') {
               return (
                 player.remainingPieces.roads > 0 &&
@@ -603,12 +612,12 @@ export function getLegalActions(state: GameState, playerId: string): LegalAction
     }
 
     case 'MOVE_ROBBER': {
-      const legalHexes = isActive ? getLegalRobberHexIds(state) : [];
+      const legalHexes = isTurnActor ? getLegalRobberHexIds(state) : [];
       return {
         ...empty,
         portRates,
-        mustAct: isActive,
-        canMoveRobber: isActive && legalHexes.length > 0,
+        mustAct: isTurnActor,
+        canMoveRobber: isTurnActor && legalHexes.length > 0,
         legalRobberHexIds: legalHexes,
       };
     }
@@ -617,22 +626,22 @@ export function getLegalActions(state: GameState, playerId: string): LegalAction
       return {
         ...empty,
         portRates,
-        mustAct: isActive,
-        canSteal: isActive && state.stealCandidateIds.length > 0,
-        stealCandidateIds: isActive ? state.stealCandidateIds : [],
+        mustAct: isTurnActor,
+        canSteal: isTurnActor && state.stealCandidateIds.length > 0,
+        stealCandidateIds: isTurnActor ? state.stealCandidateIds : [],
       };
     }
 
     case 'ROAD_BUILDING_FREE': {
       const legalRoads =
-        isActive && player.remainingPieces.roads > 0
+        isTurnActor && player.remainingPieces.roads > 0
           ? getLegalRoadEdgeIds(state.board, playerId)
           : [];
       return {
         ...empty,
         portRates,
-        mustAct: isActive,
-        canPlaceRoad: isActive && legalRoads.length > 0 && state.roadBuildingRemaining > 0,
+        mustAct: isTurnActor,
+        canPlaceRoad: isTurnActor && legalRoads.length > 0 && state.roadBuildingRemaining > 0,
         legalRoadEdgeIds: legalRoads,
       };
     }
@@ -732,8 +741,8 @@ export function getLegalActions(state: GameState, playerId: string): LegalAction
     }
 
     case 'PAIRED_PLAYER_PHASE': {
-      // Official 2022 Paired Players mini-turn: bank/maritime trade & build only.
-      // No domestic player-to-player trades and no playing Dev Cards.
+      // Paired Players part: player 2 may bank/maritime trade, build, buy and play
+      // 1 Dev Card. No player-to-player trades and no production roll.
       const isPartner = state.pairedPartnerId === playerId;
       const legalSettlements =
         isPartner &&
@@ -774,6 +783,7 @@ export function getLegalActions(state: GameState, playerId: string): LegalAction
         legalCityVertexIds: legalCities,
         canBuyDevCard,
         canMaritimeTrade,
+        playableDevCardIds,
         canPassPairedTurn: isPartner,
       };
     }
@@ -812,10 +822,11 @@ export function getNextActingPlayerId(state: GameState): string | null {
       }
       return state.activePlayerId;
     }
-    case 'PRE_ROLL':
     case 'MOVE_ROBBER':
     case 'STEAL':
     case 'ROAD_BUILDING_FREE':
+      return turnActorId(state);
+    case 'PRE_ROLL':
     default:
       return state.activePlayerId;
   }

@@ -37,6 +37,7 @@ import {
   EMPTY_RESOURCE_BAG,
   formatResourceBag,
   getLegalRoadEdgeIds,
+  turnActorId,
   getNextActingPlayerId,
   getPlayerPortRates,
   getPlayerPortTypes,
@@ -753,7 +754,7 @@ export function applyAction(
       const finalState = syncAwardsAndScores(
         updated,
         events,
-        isMain ? actor.id : null,
+        isMain || isPaired ? actor.id : null,
       );
       return { ok: true, state: finalState, events };
     }
@@ -773,7 +774,7 @@ export function applyAction(
       if (isSetup && state.currentActorPlayerId !== actor.id) {
         return fail(state, 'It is not your turn to place a setup road.');
       }
-      if ((isMain || isFree) && state.activePlayerId !== actor.id) {
+      if ((isMain && state.activePlayerId !== actor.id) || (isFree && turnActorId(state) !== actor.id)) {
         return fail(state, 'Only the active player can build roads.');
       }
       if (isSbp && state.specialBuildQueue[0] !== actor.id) {
@@ -897,7 +898,7 @@ export function applyAction(
           updated = {
             ...updated,
             roadBuildingRemaining: 0,
-            turnPhase: 'MAIN_PHASE',
+            turnPhase: state.robberReturnPhase,
           };
         } else {
           updated = {
@@ -911,7 +912,7 @@ export function applyAction(
       const finalState = syncAwardsAndScores(
         updated,
         events,
-        isMain || isFree ? actor.id : null,
+        isMain || isFree || isPaired ? actor.id : null,
       );
       return { ok: true, state: finalState, events };
     }
@@ -981,7 +982,7 @@ export function applyAction(
       const finalState = syncAwardsAndScores(
         updated,
         events,
-        isMain ? actor.id : null,
+        isMain || isPaired ? actor.id : null,
       );
       return { ok: true, state: finalState, events };
     }
@@ -1248,8 +1249,8 @@ export function applyAction(
       if (state.turnPhase !== 'MOVE_ROBBER') {
         return fail(state, `Cannot move the Robber during ${state.turnPhase}.`);
       }
-      if (state.activePlayerId !== actor.id) {
-        return fail(state, 'Only the active player can move the Robber.');
+      if (turnActorId(state) !== actor.id) {
+        return fail(state, 'Only the player taking their turn can move the Robber.');
       }
       const check = canMoveRobber(state.board, action.targetHexId);
       if (!check.valid) {
@@ -1320,8 +1321,8 @@ export function applyAction(
       if (state.turnPhase !== 'STEAL') {
         return fail(state, `Cannot steal a resource during ${state.turnPhase}.`);
       }
-      if (state.activePlayerId !== actor.id) {
-        return fail(state, 'Only the active player can steal a resource.');
+      if (turnActorId(state) !== actor.id) {
+        return fail(state, 'Only the player taking their turn can steal a resource.');
       }
       if (!state.stealCandidateIds.includes(action.victimPlayerId)) {
         return fail(state, 'Selected player is not an eligible steal target on the Robber hex.');
@@ -1427,19 +1428,18 @@ export function applyAction(
       const finalState = syncAwardsAndScores(
         updated,
         events,
-        isMain ? actor.id : null,
+        isMain || isPaired ? actor.id : null,
       );
       return { ok: true, state: finalState, events };
     }
 
     case 'PLAY_KNIGHT': {
-      const isPre = state.turnPhase === 'PRE_ROLL';
-      const isMain = state.turnPhase === 'MAIN_PHASE';
-      if (!isPre && !isMain) {
+      const phase = state.turnPhase;
+      if (phase !== 'PRE_ROLL' && phase !== 'MAIN_PHASE' && phase !== 'PAIRED_PLAYER_PHASE') {
         return fail(state, `Cannot play a Knight during ${state.turnPhase}.`);
       }
-      if (state.activePlayerId !== actor.id) {
-        return fail(state, 'Only the active player can play a Knight.');
+      if (turnActorId(state) !== actor.id) {
+        return fail(state, 'Only the player taking their turn can play a Knight.');
       }
       if (actor.devCardPlayedThisTurn) {
         return fail(state, 'You may only play 1 non-VP Development Card per turn.');
@@ -1469,12 +1469,11 @@ export function applyAction(
         ),
       ];
 
-      const returnPhase: 'PRE_ROLL' | 'MAIN_PHASE' = isPre ? 'PRE_ROLL' : 'MAIN_PHASE';
       const updated: GameState = {
         ...state,
         players: newPlayers,
         turnPhase: 'MOVE_ROBBER',
-        robberReturnPhase: returnPhase,
+        robberReturnPhase: phase,
         currentActorPlayerId: actor.id,
         activeTradeOffer: null,
       };
@@ -1485,11 +1484,15 @@ export function applyAction(
     }
 
     case 'PLAY_ROAD_BUILDING': {
-      if (state.turnPhase !== 'MAIN_PHASE') {
+      if (
+        state.turnPhase !== 'PRE_ROLL' &&
+        state.turnPhase !== 'MAIN_PHASE' &&
+        state.turnPhase !== 'PAIRED_PLAYER_PHASE'
+      ) {
         return fail(state, `Cannot play Road Building during ${state.turnPhase}.`);
       }
-      if (state.activePlayerId !== actor.id) {
-        return fail(state, 'Only the active player can play Road Building.');
+      if (turnActorId(state) !== actor.id) {
+        return fail(state, 'Only the player taking their turn can play Road Building.');
       }
       if (actor.devCardPlayedThisTurn) {
         return fail(state, 'You may only play 1 non-VP Development Card per turn.');
@@ -1527,6 +1530,7 @@ export function applyAction(
         ...state,
         players: newPlayers,
         turnPhase: 'ROAD_BUILDING_FREE',
+        robberReturnPhase: state.turnPhase,
         roadBuildingRemaining: grantCount,
         currentActorPlayerId: actor.id,
         activeTradeOffer: null,
@@ -1536,11 +1540,15 @@ export function applyAction(
     }
 
     case 'PLAY_YEAR_OF_PLENTY': {
-      if (state.turnPhase !== 'MAIN_PHASE') {
+      if (
+        state.turnPhase !== 'PRE_ROLL' &&
+        state.turnPhase !== 'MAIN_PHASE' &&
+        state.turnPhase !== 'PAIRED_PLAYER_PHASE'
+      ) {
         return fail(state, `Cannot play Year of Plenty during ${state.turnPhase}.`);
       }
-      if (state.activePlayerId !== actor.id) {
-        return fail(state, 'Only the active player can play Year of Plenty.');
+      if (turnActorId(state) !== actor.id) {
+        return fail(state, 'Only the player taking their turn can play Year of Plenty.');
       }
       if (actor.devCardPlayedThisTurn) {
         return fail(state, 'You may only play 1 non-VP Development Card per turn.');
@@ -1608,11 +1616,15 @@ export function applyAction(
     }
 
     case 'PLAY_MONOPOLY': {
-      if (state.turnPhase !== 'MAIN_PHASE') {
+      if (
+        state.turnPhase !== 'PRE_ROLL' &&
+        state.turnPhase !== 'MAIN_PHASE' &&
+        state.turnPhase !== 'PAIRED_PLAYER_PHASE'
+      ) {
         return fail(state, `Cannot play Monopoly during ${state.turnPhase}.`);
       }
-      if (state.activePlayerId !== actor.id) {
-        return fail(state, 'Only the active player can play Monopoly.');
+      if (turnActorId(state) !== actor.id) {
+        return fail(state, 'Only the player taking their turn can play Monopoly.');
       }
       if (actor.devCardPlayedThisTurn) {
         return fail(state, 'You may only play 1 non-VP Development Card per turn.');
@@ -2092,13 +2104,13 @@ export function applyAction(
         return { ok: true, state: nextState, events };
       }
 
-      // Official 2022 5–6P Paired Players mini-turn (partner 3 seats across)
+      // Official 5–6P Paired Players: player 2 sits three seats to the left (5 or 6 players)
       if (
         state.board.mode === '6p' &&
         state.sixPlayerRuleVariant === 'paired-players'
       ) {
         const curIdx = state.players.findIndex((p) => p.id === actor.id);
-        const partnerIdx = (curIdx + Math.floor(state.players.length / 2)) % state.players.length;
+        const partnerIdx = (curIdx + 3) % state.players.length;
         const partner = state.players[partnerIdx];
         events.push(
           makeEvent(
@@ -2106,10 +2118,10 @@ export function applyAction(
             events.length,
             'PAIRED_PLAYER_START',
             partner.id,
-            `Paired Player turn — ${partner.name} may bank-trade & build (no player trades or Dev Cards).`,
+            `Paired Player turn — ${partner.name} may bank-trade, build and play 1 Development Card (no player trades).`,
           ),
         );
-        const nextState: GameState = {
+        const paired: GameState = {
           ...state,
           activeTradeOffer: null,
           botTradeProposalsThisTurn: 0,
@@ -2120,8 +2132,9 @@ export function applyAction(
           isPairedTurn: true,
           turnPhase: 'PAIRED_PLAYER_PHASE',
           currentActorPlayerId: partner.id,
-          eventLog: [...state.eventLog, ...events],
         };
+        // Player 2 wins at once if they already hold enough points when their part begins.
+        const nextState = syncAwardsAndScores(paired, events, partner.id);
         return { ok: true, state: nextState, events };
       }
 
@@ -2202,8 +2215,6 @@ export function applyAction(
         ),
       ];
 
-      // Official 2022 rule: paired partner cannot win during active player's turn;
-      // advanceToNextRegularTurn checks targetVP when the next player's own regular turn begins.
       const advanced = advanceToNextRegularTurn(
         {
           ...state,

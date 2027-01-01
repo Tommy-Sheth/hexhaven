@@ -329,7 +329,7 @@ export interface GameState {
   readonly currentActorPlayerId: string | null; // whoever must act next (for hotseat/turns)
   readonly turnNumber: number;
   readonly turnPhase: TurnPhase;
-  readonly robberReturnPhase: 'PRE_ROLL' | 'MAIN_PHASE';
+  readonly robberReturnPhase: 'PRE_ROLL' | 'MAIN_PHASE' | 'PAIRED_PLAYER_PHASE';
   readonly hasRolledThisTurn: boolean;
   readonly setupOrder: readonly string[]; // e.g. [p1, p2, p3, p4, p4, p3, p2, p1]
   readonly setupIndex: number;

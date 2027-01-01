@@ -373,7 +373,7 @@ export interface GameState {
   currentActorPlayerId: string | null;
   turnNumber: number;
   turnPhase: TurnPhase;
-  robberReturnPhase: 'PRE_ROLL' | 'MAIN_PHASE';
+  robberReturnPhase: 'PRE_ROLL' | 'MAIN_PHASE' | 'PAIRED_PLAYER_PHASE';
   hasRolledThisTurn: boolean;
   setupOrder: string[];
   setupIndex: number;
@@ -697,10 +697,12 @@ export function getNextActingPlayerId(state: GameState): string | null {
       }
       return state.activePlayerId;
     }
-    case 'PRE_ROLL':
     case 'MOVE_ROBBER':
     case 'STEAL':
     case 'ROAD_BUILDING_FREE':
+      // During the paired part of a turn, "player 2" is the one acting.
+      return state.isPairedTurn && state.pairedPartnerId ? state.pairedPartnerId : state.activePlayerId;
+    case 'PRE_ROLL':
     default:
       return state.activePlayerId;
   }

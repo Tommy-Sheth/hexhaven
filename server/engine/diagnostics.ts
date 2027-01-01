@@ -1365,14 +1365,14 @@ function runMilestone5UnitTests(): DiagnosticCheck[] {
       paired.pairedPartnerId === 'p4' &&
       getNextActingPlayerId(paired) === 'p4';
 
-    // Domestic trade & playing Dev Cards MUST be blocked in PAIRED_PLAYER_PHASE
+    // Domestic trade MUST be blocked; playing 1 Dev Card IS allowed for player 2
     const blockedTrade = applyAction(paired, {
       type: 'PROPOSE_TRADE',
       playerId: 'p4',
       give: { wood: 1, brick: 0, sheep: 0, wheat: 0, ore: 0 },
       receive: { wood: 0, brick: 0, sheep: 0, wheat: 0, ore: 1 },
     });
-    const blockedKnight = applyAction(paired, {
+    const playedKnight = applyAction(paired, {
       type: 'PLAY_KNIGHT',
       playerId: 'p4',
       cardId: 'dc_test_k',
@@ -1388,38 +1388,24 @@ function runMilestone5UnitTests(): DiagnosticCheck[] {
       receiveResource: 'ore',
     });
 
-    // Simulate p4 building to 8 VP during paired turn -> MUST NOT win immediately!
-    const p4AtTarget: GameState = {
+    // Player 2 reaching the target during their own part wins at once
+    const nearWin: GameState = {
       ...paired,
       players: paired.players.map((p) =>
-        p.id === 'p4' ? { ...p, publicVictoryPoints: 8, totalVictoryPoints: 8 } : p,
+        p.id === 'p4'
+          ? {
+              ...p,
+              devCards: Array.from({ length: 10 }, (_, i) => ({
+                id: `dc_test_vp${i}`,
+                type: 'victory-point' as const,
+                boughtTurnNumber: 0,
+              })),
+            }
+          : p,
       ),
     };
-    const passP4 = applyAction(p4AtTarget, { type: 'PASS_PAIRED_TURN', playerId: 'p4' });
-    const deferredWinOk =
-      passP4.ok &&
-      passP4.state.turnPhase === 'PRE_ROLL' &&
-      passP4.state.activePlayerId === 'p2' &&
-      passP4.state.winnerId === null;
-
-    // Now test p4's own regular turn starting with >= targetVP -> MUST trigger GAME_OVER!
-    const beforeP4Turn: GameState = {
-      ...p4AtTarget,
-      activePlayerId: 'p3',
-      currentActorPlayerId: 'p3',
-      turnPhase: 'MAIN_PHASE',
-      pairedPartnerId: null,
-      isPairedTurn: false,
-      sixPlayerRuleVariant: 'paired-players',
-    };
-    const endP3 = applyAction(beforeP4Turn, { type: 'END_TURN', playerId: 'p3' });
-    const passPairedP6 = endP3.ok
-      ? applyAction(endP3.state, { type: 'PASS_PAIRED_TURN', playerId: 'p6' })
-      : endP3;
-    const winOnOwnTurnOk =
-      passPairedP6.ok &&
-      passPairedP6.state.turnPhase === 'GAME_OVER' &&
-      passPairedP6.state.winnerId === 'p4';
+    const buyWin = applyAction(nearWin, { type: 'BUY_DEV_CARD', playerId: 'p4' });
+    const winOnOwnPartOk = buyWin.ok && buyWin.state.winnerId === 'p4';
 
     // Confirm Lv 4 bot executes PAIRED_PLAYER_PHASE smoothly without stalling
     const botPairedStep = executeBotStep(paired, { stressMode: true });
@@ -1427,23 +1413,22 @@ function runMilestone5UnitTests(): DiagnosticCheck[] {
     const passed =
       isPartnerP4 &&
       !blockedTrade.ok &&
-      !blockedKnight.ok &&
+      playedKnight.ok &&
       okMaritime.ok &&
-      deferredWinOk &&
-      winOnOwnTurnOk &&
+      winOnOwnPartOk &&
       botPairedStep.ok;
 
     tests.push({
       id: 'm5-paired-players-flow',
       category: 'variants',
-      label: 'Paired Players 5–6P & Deferred Win',
-      description: 'Validates +3 seat pairing, blocked domestic trade/Dev Cards, allowed bank trade, deferred victory timing, and AI bot flow.',
+      label: 'Paired Players 5–6P',
+      description: 'Validates +3 seat pairing, blocked player trades, allowed bank trade and Dev Card, player 2 winning on their own part, and AI bot flow.',
       passed,
-      totalTested: 7,
+      totalTested: 6,
       failureCount: passed ? 0 : 1,
       detail: passed
-        ? 'p1→p4 paired · trade/dev blocked · bank ok · win deferred until p4 turn · bot ok'
-        : `p4=${isPartnerP4}, trdBlk=${!blockedTrade.ok}, kBlk=${!blockedKnight.ok}, bank=${okMaritime.ok}, defer=${deferredWinOk}, ownWin=${winOnOwnTurnOk}, bot=${botPairedStep.ok}`,
+        ? 'p1→p4 paired · player trade blocked · bank ok · dev card ok · player 2 can win · bot ok'
+        : `p4=${isPartnerP4}, trdBlk=${!blockedTrade.ok}, knight=${playedKnight.ok}, bank=${okMaritime.ok}, ownWin=${winOnOwnPartOk}, bot=${botPairedStep.ok}`,
     });
   } catch (err) {
     tests.push({
