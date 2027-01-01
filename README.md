@@ -2,6 +2,12 @@
 <img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
 </div>
 
+## Play in the browser
+
+**https://tommy-sheth.github.io/hexhaven/**
+
+Solo, bots and hotseat run entirely in the page and rebuild on every push to `main`. Online rooms need the Node server (see Playing with friends).
+
 # Run and deploy your AI Studio app
 
 This contains everything you need to run your app locally.
