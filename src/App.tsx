@@ -8,6 +8,7 @@ import {
   Board3D,
   type Board3DGameOverlay,
   type CameraPreset,
+  type GraphicsQuality,
 } from './ui/Board3D';
 import { TopBar, type AppMode } from './components/TopBar';
 import { VerificationDrawer } from './components/VerificationDrawer';
@@ -97,6 +98,14 @@ export default function App() {
   const [showDebug, setShowDebug] = useState(false);
   const [animationsEnabled, setAnimationsEnabled] = useState(true);
   const [audioMuted, setAudioMuted] = useState(false);
+  const [quality, setQuality] = useState<GraphicsQuality>(() => {
+    try {
+      const q = localStorage.getItem('hexhaven.quality');
+      return q === 'high' || q === 'low' ? q : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
   const [cameraCommand, setCameraCommand] = useState<{
     preset: CameraPreset;
     seq: number;
@@ -1480,6 +1489,7 @@ export default function App() {
           onPortHover={() => tabletopAudio.playHoverTick()}
           gameOverlay={gameOverlay}
           lastRollEvent={rollEvent}
+          quality={quality}
         />
 
         {/* Match Launcher overlay in Play Game mode */}

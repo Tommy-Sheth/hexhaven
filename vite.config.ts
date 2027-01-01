@@ -4,9 +4,33 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+/**
+ * Lists the files in public/assets for the client (virtual:hexhaven-assets), so optional art such as a new
+ * settlement.glb is detected without probing URLs and nothing absent is ever requested.
+ */
+function hexhavenAssets() {
+  const id = 'virtual:hexhaven-assets';
+  const root = path.resolve(__dirname, 'public/assets');
+  const walk = (dir: string): string[] =>
+    fs.existsSync(dir)
+      ? fs.readdirSync(dir, {withFileTypes: true}).flatMap((e) =>
+          e.isDirectory() ? walk(path.join(dir, e.name)) : [path.relative(root, path.join(dir, e.name)).split(path.sep).join('/')],
+        )
+      : [];
+  return {
+    name: 'hexhaven-assets',
+    resolveId: (source: string) => (source === id ? `\0${id}` : undefined),
+    load: (source: string) =>
+      source === `\0${id}`
+        ? `export default ${JSON.stringify(walk(root).filter((f) => !f.startsWith('aistudio/')))}`
+        : undefined,
+  };
+}
+
 export default defineConfig(() => {
   return {
     plugins: [
+      hexhavenAssets(),
       react(),
       tailwindcss(),
       // Copies src/assets into dist/ so root-relative URLs like

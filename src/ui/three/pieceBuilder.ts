@@ -1,18 +1,12 @@
 /**
- * High-craft medieval miniature architecture, 2.4× Mediterranean harbor caravels
- * with non-mirrored 512×512 trade-ratio sails, crisp ivory parchment number tokens,
- * and optional opt-in GLTFLoader swap hook for Hexhaven.
+ * Everything that sits on the island: number tokens, harbours with merchant ships, the robber,
+ * and the players' roads, settlements and cities.
  *
- * Safeguard 1: Each 2.4× caravel uses back-to-back FrontSide curved sail faces
- * (so 2:1 / 3:1 NEVER reads backwards when orbiting behind the ship) and anchors
- * cleanly offshore along the outward coastal normal so bowsprits never clip cliffs
- * or adjacent ships on 6-player maps.
- * Safeguard 4: Large invisible hitboxes wrap each 2.4× ship & jetty cleanly, while
- * Show Ports highlights coastal port vertices unmistakably with dockside brass bollards.
+ * Detailed pieces are modelled once per colour and cached in PieceKit; the board only places clones,
+ * so a full six-player endgame reuses a handful of geometries.
  */
 
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   PLAYER_COLOR_META,
   type BoardState,
@@ -20,83 +14,31 @@ import {
   type Player,
   type Port,
 } from '../../types';
+import { windTime } from './materials';
+import { cloneOverride, PartBin, trs, type ArtKit, type SurfaceKey } from './modelRegistry';
+import { addHouse, surfaceMaterial, type PropKit } from './props';
 import { boardToWorldXZ, HEX_TOP_Y } from './terrainBuilder';
-import type { TextureBundle } from './textures';
+import type { LetteringKit } from './textures';
+import { oceanHeight } from './waterShader';
 
-export const ROBBER_LEDGE_OFFSET_Z = -0.68;
+/** The robber stands beside the number token, towards the back-right of the clearing, never on it. */
+export const ROBBER_OFFSET = { x: 0.62, z: -0.42 };
 
-const COACH_RANK_HEX: Record<1 | 2 | 3, string> = {
-  1: '#F5C451',
-  2: '#CBD5E1',
-  3: '#CD7F32',
-};
-
-// ============================================================================
-// Optional Opt-In GLTFLoader Hook (zero 404 noise while procedural defaults run)
-// ============================================================================
-
-export type CustomModelKey = 'settlement' | 'city' | 'road' | 'ship';
-const customModelCache = new Map<CustomModelKey, THREE.Group>();
-const gltfLoader = new GLTFLoader();
-
-/**
- * Call with explicit URLs (e.g. { settlement: '/assets/models/settlement.glb' })
- * if custom artist-authored GLB assets are bundled later. Never auto-fetches
- * absent paths so console/network stays 100% 404-free by default.
- */
-export async function loadOptionalCustomModels(
-  urls: Partial<Record<CustomModelKey, string>>,
-): Promise<void> {
-  const entries = Object.entries(urls) as Array<[CustomModelKey, string]>;
-  await Promise.all(
-    entries.map(
-      ([key, url]) =>
-        new Promise<void>((resolve) => {
-          gltfLoader.load(
-            url,
-            (gltf) => {
-              gltf.scene.traverse((child) => {
-                if ((child as THREE.Mesh).isMesh) {
-                  child.castShadow = true;
-                  child.receiveShadow = true;
-                }
-              });
-              customModelCache.set(key, gltf.scene);
-              resolve();
-            },
-            undefined,
-            () => resolve(),
-          );
-        }),
-    ),
-  );
-}
-
-function tryCloneCustomModel(key: CustomModelKey): THREE.Group | null {
-  const tpl = customModelCache.get(key);
-  return tpl ? tpl.clone(true) : null;
-}
-
-// ============================================================================
-// Exported Handles
-// ============================================================================
+const COACH_RANK_HEX: Record<1 | 2 | 3, string> = { 1: '#F5C451', 2: '#CBD5E1', 3: '#CD7F32' };
 
 export interface BoatAnimItem {
   group: THREE.Group;
-  sailPivot: THREE.Group;
-  baseY: number;
+  sail: THREE.Group;
+  x: number;
+  z: number;
+  yaw: number;
   phase: number;
-  baseRotY: number;
 }
 
 export interface PortHandle {
   port: Port;
-  group: THREE.Group;
-  pierMaterials: THREE.MeshStandardMaterial[];
   ring1: THREE.Mesh;
   ring2: THREE.Mesh;
-  bollard1: THREE.Mesh;
-  bollard2: THREE.Mesh;
   hitMesh: THREE.Mesh;
 }
 
@@ -104,15 +46,14 @@ export interface RobberHandle {
   root: THREE.Group;
   pawnBody: THREE.Group;
   shadow: THREE.Mesh;
-  aura: THREE.Mesh;
   currentHexId: string;
   currentPos: THREE.Vector3;
   startPos: THREE.Vector3;
   targetPos: THREE.Vector3;
-  isOnNumberedHex: boolean;
   hopProgress: number;
   hopDuration: number;
   hopPeak: number;
+  landing: number;
 }
 
 export interface TokensPortsRobberHandle {
@@ -122,6 +63,9 @@ export interface TokensPortsRobberHandle {
   portHitMeshes: THREE.Mesh[];
   tokenGroups: Map<string, { group: THREE.Group; baseY: number }>;
   robber: RobberHandle;
+  /** Keep numbers upright and sails readable for the current camera azimuth. */
+  faceCamera: (cameraX: number, cameraZ: number, dt: number) => void;
+  updateBoats: (elapsed: number) => void;
   dispose: () => void;
 }
 
@@ -140,12 +84,6 @@ export interface DropInAnimItem {
   duration: number;
 }
 
-export interface FlutterFlagItem {
-  mesh: THREE.Mesh;
-  baseRotY: number;
-  phase: number;
-}
-
 export interface GameplayLayerHandle {
   root: THREE.Group;
   legalVertexHitMeshes: THREE.Mesh[];
@@ -153,582 +91,544 @@ export interface GameplayLayerHandle {
   pulseMaterials: Array<{ mat: THREE.MeshStandardMaterial; baseOpacity: number }>;
   longestRoadMats: THREE.MeshStandardMaterial[];
   dropIns: DropInAnimItem[];
-  flutterFlags: FlutterFlagItem[];
   coachMarkerLabelPos: { rank: 1 | 2 | 3; world: THREE.Vector3 } | null;
   dispose: () => void;
 }
 
-// ============================================================================
-// 2.4× Mediterranean Merchant Harbor Caravel (with non-mirrored 512×512 sail)
-// ============================================================================
+// ---------------------------------------------------------------------------
+// Materials that carry a player's colour
+// ---------------------------------------------------------------------------
 
-function createCaravelGroup(
-  port: Port,
-  textures: TextureBundle,
-  geos: THREE.BufferGeometry[],
-  mats: THREE.Material[],
-): { boat: THREE.Group; sailPivot: THREE.Group } {
-  const custom = tryCloneCustomModel('ship');
-  if (custom) {
-    const sailPivot = new THREE.Group();
-    custom.add(sailPivot);
-    return { boat: custom, sailPivot };
-  }
-
-  const boat = new THREE.Group();
-
-  // Medium-bold 2.4× sculpted planked caravel hull
-  const hullShape = new THREE.Shape();
-  hullShape.moveTo(0, 0.94); // sharp prow
-  hullShape.quadraticCurveTo(0.46, 0.36, 0.40, -0.58);
-  hullShape.lineTo(0.24, -0.82); // broad stern transom
-  hullShape.lineTo(-0.24, -0.82);
-  hullShape.lineTo(-0.40, -0.58);
-  hullShape.quadraticCurveTo(-0.46, 0.36, 0, 0.94);
-
-  const hullGeo = new THREE.ExtrudeGeometry(hullShape, {
-    depth: 0.32,
-    bevelEnabled: true,
-    bevelThickness: 0.06,
-    bevelSize: 0.045,
-    bevelSegments: 2,
-  });
-  hullGeo.rotateX(Math.PI / 2);
-  hullGeo.translate(0, 0.25, 0);
-  geos.push(hullGeo);
-
-  const hullMat = new THREE.MeshStandardMaterial({
-    color: 0x6b3f22,
-    map: textures.darkWood.map,
-    bumpMap: textures.darkWood.bumpMap,
-    bumpScale: 0.045,
-    roughness: 0.64,
-    metalness: 0.05,
-  });
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: 0x452815,
-    roughness: 0.72,
-    metalness: 0.06,
-  });
-  const deckMat = new THREE.MeshStandardMaterial({
-    color: 0xd0a46c,
-    map: textures.pierWood.map,
-    roughness: 0.78,
-  });
-  const brassMat = new THREE.MeshStandardMaterial({
-    color: 0xd4a644,
-    roughness: 0.32,
-    metalness: 0.78,
-  });
-  const mastMat = new THREE.MeshStandardMaterial({
-    color: 0x4d311c,
-    roughness: 0.8,
-  });
-  const ropeMat = new THREE.MeshStandardMaterial({
-    color: 0xbda782,
-    roughness: 0.9,
-  });
-  mats.push(hullMat, trimMat, deckMat, brassMat, mastMat, ropeMat);
-
-  const hull = new THREE.Mesh(hullGeo, hullMat);
-  hull.castShadow = true;
-  hull.receiveShadow = true;
-  boat.add(hull);
-
-  // Inner planked deck & raised stern castle
-  const deckGeo = new THREE.BoxGeometry(0.56, 0.05, 1.18);
-  const castleGeo = new THREE.BoxGeometry(0.58, 0.26, 0.44);
-  const castleRoofGeo = new THREE.BoxGeometry(0.64, 0.05, 0.50);
-  const railGeo = new THREE.BoxGeometry(0.04, 0.12, 0.76);
-  const railBackGeo = new THREE.BoxGeometry(0.60, 0.12, 0.04);
-  const mastGeo = new THREE.CylinderGeometry(0.042, 0.058, 1.72, 10);
-  const crowGeo = new THREE.CylinderGeometry(0.11, 0.08, 0.09, 10);
-  const sparTopGeo = new THREE.CylinderGeometry(0.028, 0.032, 1.24, 8);
-  const sparBotGeo = new THREE.CylinderGeometry(0.022, 0.026, 1.14, 8);
-  const bowspritGeo = new THREE.CylinderGeometry(0.022, 0.036, 0.62, 7);
-  const lanternGeo = new THREE.SphereGeometry(0.048, 8, 6);
-  geos.push(
-    deckGeo,
-    castleGeo,
-    castleRoofGeo,
-    railGeo,
-    railBackGeo,
-    mastGeo,
-    crowGeo,
-    sparTopGeo,
-    sparBotGeo,
-    bowspritGeo,
-    lanternGeo,
-  );
-
-  const deck = new THREE.Mesh(deckGeo, deckMat);
-  deck.position.set(0, 0.28, 0.02);
-  deck.receiveShadow = true;
-  boat.add(deck);
-
-  const castle = new THREE.Mesh(castleGeo, hullMat);
-  castle.position.set(0, 0.39, -0.54);
-  castle.castShadow = true;
-  castle.receiveShadow = true;
-  boat.add(castle);
-
-  const castleDeck = new THREE.Mesh(castleRoofGeo, trimMat);
-  castleDeck.position.set(0, 0.535, -0.54);
-  castleDeck.castShadow = true;
-  boat.add(castleDeck);
-
-  // Brass stern lantern
-  const lantern = new THREE.Mesh(lanternGeo, brassMat);
-  lantern.position.set(0, 0.63, -0.78);
-  boat.add(lantern);
-
-  // Gunwale railings
-  const railL = new THREE.Mesh(railGeo, trimMat);
-  railL.position.set(-0.30, 0.35, 0.08);
-  railL.castShadow = true;
-  const railR = new THREE.Mesh(railGeo, trimMat);
-  railR.position.set(0.30, 0.35, 0.08);
-  railR.castShadow = true;
-  const railStern = new THREE.Mesh(railBackGeo, trimMat);
-  railStern.position.set(0, 0.61, -0.76);
-  boat.add(railL, railR, railStern);
-
-  // Tall main mast, crow's nest & projecting bowsprit
-  const mast = new THREE.Mesh(mastGeo, mastMat);
-  mast.position.set(0, 1.08, 0.02);
-  mast.castShadow = true;
-  boat.add(mast);
-
-  const crow = new THREE.Mesh(crowGeo, trimMat);
-  crow.position.set(0, 1.68, 0.02);
-  crow.castShadow = true;
-  boat.add(crow);
-
-  const bowsprit = new THREE.Mesh(bowspritGeo, mastMat);
-  bowsprit.rotation.x = Math.PI * 0.40;
-  bowsprit.position.set(0, 0.42, 0.96);
-  bowsprit.castShadow = true;
-  boat.add(bowsprit);
-
-  // Standing rigging stays
-  const makeRope = (from: THREE.Vector3, to: THREE.Vector3) => {
-    const dir = new THREE.Vector3().subVectors(to, from);
-    const len = dir.length();
-    const rGeo = new THREE.CylinderGeometry(0.008, 0.008, len, 5);
-    geos.push(rGeo);
-    const rMesh = new THREE.Mesh(rGeo, ropeMat);
-    rMesh.position.copy(from).addScaledVector(dir, 0.5);
-    rMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-    boat.add(rMesh);
+/** Keeps the scan's grain and wear but replaces its hue, so blue tiles are blue and not muddy brown. */
+function teamMaterial(kit: ArtKit, key: SurfaceKey, hex: string, gain: number, roughness = 0.72): THREE.MeshStandardMaterial {
+  const m = surfaceMaterial(kit, key, hex, { roughness }, 1.1);
+  m.onBeforeCompile = (sh) => {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `
+      { float l = dot(texture2D(map, vMapUv).rgb, vec3(0.299, 0.587, 0.114)); diffuseColor.rgb *= 0.42 + l * ${gain.toFixed(2)}; }`);
   };
-  makeRope(new THREE.Vector3(0, 1.72, 0.02), new THREE.Vector3(0, 0.54, 1.18));
-  makeRope(new THREE.Vector3(0, 1.68, 0.02), new THREE.Vector3(-0.31, 0.36, -0.30));
-  makeRope(new THREE.Vector3(0, 1.68, 0.02), new THREE.Vector3(0.31, 0.36, -0.30));
-  makeRope(new THREE.Vector3(0, 1.68, 0.02), new THREE.Vector3(0, 0.56, -0.74));
-
-  // Sail pivot rotated cleanly toward default isometric camera so ratios read immediately
-  const sailPivot = new THREE.Group();
-  sailPivot.position.set(0, 1.06, 0.08);
-  boat.add(sailPivot);
-
-  const sparTop = new THREE.Mesh(sparTopGeo, mastMat);
-  sparTop.rotation.z = Math.PI / 2;
-  sparTop.position.set(0, 0.51, 0);
-  sparTop.castShadow = true;
-  const sparBot = new THREE.Mesh(sparBotGeo, mastMat);
-  sparBot.rotation.z = Math.PI / 2;
-  sparBot.position.set(0, -0.49, 0.05);
-  sailPivot.add(sparTop, sparBot);
-
-  // Safeguard 1: Non-Mirrored Back-to-Back Curved Billowing Sails (512×512 linen)
-  // Both faces use FrontSide culling so 2:1 / 3:1 reads forward from EVERY orbit angle!
-  const buildBillowedSailGeo = (bulgeSign: number) => {
-    const sg = new THREE.PlaneGeometry(1.18, 1.00, 14, 10);
-    const pos = sg.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const y = pos.getY(i);
-      const taper = 0.88 + 0.12 * ((y + 0.50) / 1.00);
-      pos.setX(i, x * taper);
-      const puff =
-        Math.cos((x / 0.68) * Math.PI * 0.5) * Math.cos((y / 0.60) * Math.PI * 0.5);
-      pos.setZ(i, Math.max(0, puff) * 0.24 * bulgeSign);
-    }
-    sg.computeVertexNormals();
-    geos.push(sg);
-    return sg;
-  };
-
-  const sailTex = textures.createSailTexture(port.type);
-  const sailMat = new THREE.MeshStandardMaterial({
-    map: sailTex,
-    roughness: 0.78,
-    metalness: 0.02,
-    side: THREE.FrontSide,
-  });
-  mats.push(sailMat);
-
-  // Front face curves forward (+Z); back face is rotated PI around Y and curves opposite (-Z local -> +Z world)
-  // so both sides hug the exact same sailcloth silhouette with crisp forward-reading UVs!
-  const frontSailGeo = buildBillowedSailGeo(1);
-  const frontSail = new THREE.Mesh(frontSailGeo, sailMat);
-  frontSail.position.set(0, 0.01, 0.02);
-  frontSail.castShadow = true;
-  frontSail.receiveShadow = true;
-
-  const backSailGeo = buildBillowedSailGeo(-1);
-  const backSail = new THREE.Mesh(backSailGeo, sailMat);
-  backSail.rotation.y = Math.PI;
-  backSail.position.set(0, 0.01, -0.01);
-  backSail.castShadow = true;
-  backSail.receiveShadow = true;
-
-  sailPivot.add(frontSail, backSail);
-
-  // Heraldic masthead pennant matching traded resource color
-  const flagGeo = new THREE.BoxGeometry(0.42, 0.13, 0.018);
-  flagGeo.translate(0.21, 0, 0);
-  geos.push(flagGeo);
-  const flagColor =
-    port.type === 'wood'
-      ? 0x1f6436
-      : port.type === 'brick'
-        ? 0xa83c24
-        : port.type === 'sheep'
-          ? 0x4ca32b
-          : port.type === 'wheat'
-            ? 0xd69e2e
-            : port.type === 'ore'
-              ? 0x475569
-              : 0x1e3a5f;
-  const flagMat = new THREE.MeshStandardMaterial({ color: flagColor, roughness: 0.65 });
-  mats.push(flagMat);
-  const flag = new THREE.Mesh(flagGeo, flagMat);
-  flag.position.set(0, 1.92, 0.02);
-  boat.add(flag);
-
-  return { boat, sailPivot };
+  m.customProgramCacheKey = () => `hexhaven-team-${gain}`;
+  return m;
 }
 
-export function buildTokensPortsAndRobber(
-  board: BoardState,
-  textures: TextureBundle,
-): TokensPortsRobberHandle {
+/** Cloth that ripples away from its pole (x = 0) in the shared wind. */
+function bannerMaterial(hex: string): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.8, side: THREE.DoubleSide });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uWind = windTime;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uWind;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        { vec3 w = (modelMatrix * vec4(position, 1.0)).xyz; float k = clamp(position.x * 5.0, 0.0, 1.0);
+          transformed.z += sin(position.x * 24.0 - uWind * 7.0 + w.x * 3.0) * 0.020 * k;
+          transformed.y += sin(position.x * 15.0 - uWind * 5.0 + w.z * 3.0) * 0.007 * k - position.x * position.x * 0.25; }`);
+  };
+  m.customProgramCacheKey = () => 'hexhaven-banner';
+  return m;
+}
+
+function bannerGeometry(w: number, h: number): THREE.BufferGeometry {
+  const g = new THREE.PlaneGeometry(w, h, 10, 3);
+  g.translate(w / 2, 0, 0);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const f = p.getX(i) / w; // swallow-tail
+    const y = p.getY(i) / (h / 2);
+    p.setX(i, p.getX(i) * (1 - 0.26 * (1 - Math.abs(y)) * f));
+    p.setY(i, p.getY(i) * (1 - f * 0.18));
+  }
+  return g;
+}
+
+/** Geometry of a loaded model flattened per material, ready for a PartBin. */
+function partsOf(model: THREE.Group): Array<{ geo: THREE.BufferGeometry; mat: THREE.Material }> {
+  const out: Array<{ geo: THREE.BufferGeometry; mat: THREE.Material }> = [];
+  model.updateMatrixWorld(true);
+  model.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh) out.push({ geo: m.geometry.clone().applyMatrix4(m.matrixWorld), mat: m.material as THREE.Material });
+  });
+  return out;
+}
+
+export interface PieceKit {
+  settlement: (colorHex: string, darkHex: string) => THREE.Group;
+  city: (colorHex: string, darkHex: string) => THREE.Group;
+  road: (colorHex: string, darkHex: string, length: number) => THREE.Group;
+  ship: () => THREE.Group;
+  pier: () => THREE.Group;
+  robber: () => THREE.Group;
+  dispose: () => void;
+}
+
+export function createPieceKit(kit: ArtKit, props: PropKit): PieceKit {
+  const geos: THREE.BufferGeometry[] = [];
+  const mats: THREE.Material[] = [];
+  const cache = new Map<string, THREE.Group>();
+  const f = props.flat;
+  const once = (key: string, make: () => THREE.Group) => {
+    let g = cache.get(key);
+    if (!g) cache.set(key, (g = make()));
+    return g.clone(true);
+  };
+  const team = (hex: string, key: SurfaceKey, gain: number) => {
+    const m = teamMaterial(kit, key, hex, gain);
+    mats.push(m);
+    return m;
+  };
+  const withBanner = (g: THREE.Group, hex: string, x: number, y: number, z: number, pole: number, w: number, h: number) => {
+    const b = new PartBin();
+    b.add(f.timber, new THREE.CylinderGeometry(0.007, 0.009, pole, 6), trs(x, y + pole / 2, z), 5);
+    b.add(f.gold, new THREE.SphereGeometry(0.014, 8, 6), trs(x, y + pole, z));
+    g.add(b.build(geos));
+    const bm = bannerMaterial(hex);
+    const bg = bannerGeometry(w, h);
+    mats.push(bm);
+    geos.push(bg);
+    const flag = new THREE.Mesh(bg, bm);
+    flag.position.set(x, y + pole - h * 0.6, z);
+    flag.castShadow = true;
+    flag.raycast = () => {};
+    g.add(flag);
+  };
+
+  const settlement = (hex: string, dark: string) => once(`s${hex}`, () => {
+    if (kit.overrides.settlement) return cloneOverride(kit.overrides.settlement, hex, mats);
+    const b = new PartBin();
+    const roof = team(hex, 'roof', 1.9);
+    // cobbled yard with an irregular kerb
+    b.add(f.cobble, new THREE.CylinderGeometry(0.325, 0.35, 0.045, 18), trs(0, 0.022, 0), 2.4);
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * Math.PI * 2;
+      b.add(f.castle, new THREE.BoxGeometry(0.095, 0.05 + (i % 3) * 0.008, 0.045), trs(Math.cos(a) * 0.325, 0.032, Math.sin(a) * 0.325, 0, -a + Math.PI / 2 + (i % 2) * 0.1, 0), 3);
+    }
+    addHouse(b, f, roof, trs(-0.03, 0.045, -0.04, 0, 0.0, 0), 0.34, 0.235, 0.2, 0.17, { chimney: true });
+    addHouse(b, f, roof, trs(0.15, 0.045, 0.09, 0, Math.PI / 2, 0), 0.2, 0.16, 0.13, 0.11, { door: false });
+    // team-painted shutters band keeps ownership readable from straight above and from the side
+    const paint = team(dark, 'plaster', 1.1);
+    for (const x of [-0.16, 0.1]) b.add(paint, new THREE.BoxGeometry(0.02, 0.07, 0.008), trs(x, 0.17, 0.083));
+    // woodpile and barrels
+    for (let i = 0; i < 3; i++) b.add(f.timber, new THREE.CylinderGeometry(0.014, 0.014, 0.1, 6), trs(-0.24, 0.06 + (i === 2 ? 0.024 : 0), -0.02 + (i === 2 ? 0.014 : i * 0.028), 0, 0, Math.PI / 2), 5);
+    for (const [x, z] of [[-0.2, 0.13], [-0.155, 0.155]]) b.add(f.plank, new THREE.CylinderGeometry(0.022, 0.022, 0.055, 9), trs(x, 0.072, z), 5);
+    const g = b.build(geos);
+    withBanner(g, hex, 0.02, 0.37, -0.04, 0.2, 0.15, 0.085);
+    g.rotation.y = 0.42;
+    const out = new THREE.Group();
+    out.add(g);
+    out.scale.setScalar(1.12);
+    return wrap(out);
+  });
+
+  const city = (hex: string, dark: string) => once(`c${hex}`, () => {
+    if (kit.overrides.city) return cloneOverride(kit.overrides.city, hex, mats);
+    const b = new PartBin();
+    const roof = team(hex, 'roof', 1.9);
+    const paint = team(dark, 'plaster', 1.2);
+    b.add(f.cobble, new THREE.CylinderGeometry(0.43, 0.47, 0.06, 24), trs(0, 0.03, 0), 2.2);
+    const tower = (x: number, z: number, r: number, h: number, spire: number) => {
+      if (kit.fort) for (const p of partsOf(kit.fort.tower)) b.add(p.mat, p.geo, trs(x, 0.05, z, 0, x * 9, 0, r / 7.92, h / 13.5, r / 7.92));
+      else b.add(f.castle, new THREE.CylinderGeometry(r * 0.85, r, h, 12), trs(x, 0.05 + h / 2, z), 2.6);
+      const y = 0.05 + h * 0.9;
+      b.add(f.castle, new THREE.CylinderGeometry(r * 0.6, r * 0.62, h * 0.2, 12), trs(x, y + h * 0.1, z), 3);
+      b.add(roof, new THREE.ConeGeometry(r * 0.86, spire, 14, 4), trs(x, y + h * 0.2 + spire / 2 - 0.01, z), 3);
+      b.add(f.gold, new THREE.SphereGeometry(0.013, 8, 6), trs(x, y + h * 0.2 + spire, z));
+      for (let i = 0; i < 3; i++) {
+        const a = i * 2.1 + 0.6;
+        b.add(f.glow, new THREE.BoxGeometry(0.018, 0.04, 0.008), trs(x + Math.sin(a) * r * 0.9, 0.05 + h * 0.62, z + Math.cos(a) * r * 0.9, 0, a, 0));
+      }
+    };
+    const wall = (x: number, z: number, ry: number, len: number, h: number, gate: boolean) => {
+      const src = kit.fort ? (gate ? kit.fort.gate : kit.fort.wall) : null;
+      if (src) {
+        // source segment runs 0..7.41 along +Z, 2.55 thick along +X, 8.6 high
+        const m = trs(x, 0.05, z, 0, ry, 0).multiply(trs(-0.03, 0, -len / 2, 0, 0, 0, 0.06 / 2.55, h / 8.6, len / 7.41));
+        for (const p of partsOf(src)) b.add(p.mat, p.geo, m);
+      } else b.add(f.castle, new THREE.BoxGeometry(0.06, h, len), trs(x, 0.05 + h / 2, z, 0, ry, 0), 2.6);
+    };
+    const s = 0.27;
+    wall(0.14, s, -Math.PI / 2, 0.27, 0.2, false);
+    wall(-0.14, s, -Math.PI / 2, 0.27, 0.235, true);
+    for (const d of [-0.14, 0.14]) {
+      wall(s, d, 0, 0.27, 0.2, false);
+      wall(-s, d, Math.PI, 0.27, 0.2, false);
+      wall(d, -s, Math.PI / 2, 0.27, 0.2, false);
+    }
+    tower(s, s, 0.085, 0.3, 0.15);
+    tower(-s, s, 0.085, 0.3, 0.15);
+    tower(-s, -s, 0.095, 0.36, 0.17);
+    tower(0.2, -0.2, 0.14, 0.62, 0.26);
+    addHouse(b, f, roof, trs(-0.06, 0.05, -0.02, 0, 0.2, 0), 0.32, 0.22, 0.3, 0.19, { chimney: true });
+    addHouse(b, f, roof, trs(0.13, 0.05, 0.11, 0, 1.5, 0), 0.17, 0.14, 0.16, 0.11, { door: false });
+    for (const x of [-0.24, -0.04]) b.add(paint, new THREE.BoxGeometry(0.05, 0.085, 0.01), trs(x, 0.18, s + 0.04));
+    const g = b.build(geos);
+    withBanner(g, hex, 0.2, 1.0, -0.2, 0.2, 0.22, 0.11);
+    g.rotation.y = -0.3;
+    const out = new THREE.Group();
+    out.add(g);
+    return wrap(out);
+  });
+
+  const road = (hex: string, _dark: string, len: number) => once(`r${hex}${len.toFixed(2)}`, () => {
+    if (kit.overrides.road) {
+      const g = cloneOverride(kit.overrides.road, hex, mats);
+      return wrap(g);
+    }
+    const b = new PartBin();
+    const coat = team(hex, 'castle', 1.5);
+    // cambered cobble deck
+    const deck = new THREE.BoxGeometry(len, 0.05, 0.17, 12, 1, 6);
+    const p = deck.attributes.position;
+    for (let i = 0; i < p.count; i++) if (p.getY(i) > 0) p.setY(i, 0.025 + 0.014 * Math.cos((p.getZ(i) / 0.085) * 1.4));
+    deck.computeVertexNormals();
+    b.add(f.cobble, deck, trs(0, 0.03, 0), 2.6);
+    for (const sd of [-1, 1]) {
+      b.add(coat, new THREE.BoxGeometry(len + 0.03, 0.085, 0.052), trs(0, 0.045, sd * 0.108), 3);
+      const n = Math.round(len / 0.118);
+      for (let i = 0; i < n; i++) {
+        const x = (i - (n - 1) / 2) * (len / n);
+        b.add(coat, new THREE.BoxGeometry(0.066, 0.046, 0.054), trs(x, 0.108 + ((i * 7) % 3) * 0.003, sd * 0.108, 0, 0, (((i * 13) % 5) - 2) * 0.012), 3);
+      }
+    }
+    for (const sx of [-1, 1]) for (const sd of [-1, 1]) {
+      b.add(coat, new THREE.BoxGeometry(0.075, 0.15, 0.075), trs((sx * len) / 2, 0.075, sd * 0.108), 3);
+      b.add(f.castle, new THREE.ConeGeometry(0.056, 0.035, 4), trs((sx * len) / 2, 0.167, sd * 0.108, 0, Math.PI / 4, 0), 3);
+    }
+    return wrap(b.build(geos));
+  });
+
+  const ship = () => once('ship', () => {
+    const g = new THREE.Group();
+    if (kit.ship) {
+      const m = kit.ship.clone(true);
+      m.traverse((o) => {
+        const c = o as THREE.Mesh;
+        if (!c.isMesh) return;
+        c.castShadow = c.receiveShadow = true;
+        c.raycast = () => {};
+        const mat = c.material as THREE.MeshStandardMaterial;
+        mat.color.setScalar(/sail/.test(mat.name) ? 2.2 : 1.9); // the scan is a sea-worn dark oak; lift it for board scale
+        mat.envMapIntensity = 0.9;
+        if (/sail/.test(mat.name)) mat.side = THREE.DoubleSide;
+      });
+      // 24 m hull -> 2.3 units, beamier and with shorter masts than the real ship so it reads as a game piece
+      m.scale.set(0.094, 0.088, 0.142);
+      m.position.set(0.05, 0.02, 0);
+      g.add(m);
+    } else {
+      const b = new PartBin();
+      const hull = new THREE.SphereGeometry(1, 20, 10, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+      hull.scale(1.1, 0.42, 0.36);
+      b.add(f.timber, hull, trs(0, 0.3, 0), 2);
+      b.add(f.plank, new THREE.BoxGeometry(1.5, 0.03, 0.5), trs(0, 0.28, 0), 3);
+      b.add(f.timber, new THREE.BoxGeometry(0.42, 0.24, 0.5), trs(-0.72, 0.42, 0), 3);
+      b.add(f.timber, new THREE.CylinderGeometry(0.03, 0.045, 1.7, 8), trs(0, 1.05, 0), 3);
+      g.add(b.build(geos));
+    }
+    return g;
+  });
+
+  const pier = () => once('pier', () => {
+    const g = new THREE.Group();
+    if (kit.pier) {
+      const m = kit.pier.clone(true);
+      const box = new THREE.Box3().setFromObject(m);
+      const c = box.getCenter(new THREE.Vector3());
+      const s = 0.145;
+      m.position.set(-c.x * s, -0.045, -c.z * s);
+      m.scale.setScalar(s);
+      m.traverse((o) => {
+        const k = o as THREE.Mesh;
+        if (k.isMesh) {
+          k.castShadow = k.receiveShadow = true;
+          k.raycast = () => {};
+          (k.material as THREE.MeshStandardMaterial).color.setRGB(1.5, 1.32, 1.1);
+        }
+      });
+      g.add(m);
+    } else {
+      const b = new PartBin();
+      for (let i = 0; i < 6; i++) b.add(f.plank, new THREE.BoxGeometry(0.3, 0.022, 0.07), trs(0, 0.34, -0.2 + i * 0.08), 4);
+      for (const x of [-0.13, 0.13]) b.add(f.timber, new THREE.CylinderGeometry(0.02, 0.024, 0.6, 7), trs(x, 0.1, 0), 5);
+      g.add(b.build(geos));
+    }
+    return g;
+  });
+
+  const robber = () => once('robber', () => {
+    if (kit.overrides.robber) return cloneOverride(kit.overrides.robber, null, mats);
+    const cloak = new THREE.MeshStandardMaterial({ color: 0x3a3436, roughness: 0.94, normalMap: kit.surfaces.grass.normal, normalScale: new THREE.Vector2(0.5, 0.5), side: THREE.DoubleSide });
+    const lining = new THREE.MeshStandardMaterial({ color: 0x6b1c18, roughness: 0.9 });
+    const skin = new THREE.MeshStandardMaterial({ color: 0xa9795a, roughness: 0.8 });
+    const leather = new THREE.MeshStandardMaterial({ color: 0x5c3b22, roughness: 0.7 });
+    mats.push(cloak, lining, skin, leather);
+    const b = new PartBin();
+    b.add(f.castle, new THREE.CylinderGeometry(0.2, 0.225, 0.05, 22), trs(0, 0.025, 0), 3);
+    // long cloak: lathe body with folds that deepen towards the hem
+    const body = new THREE.LatheGeometry([[0.175, 0], [0.16, 0.1], [0.126, 0.28], [0.118, 0.42], [0.136, 0.52], [0.12, 0.585], [0.06, 0.62]].map(([x, y]) => new THREE.Vector2(x, y)), 44);
+    const p = body.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i);
+      const y = p.getY(i);
+      const z = p.getZ(i);
+      const a = Math.atan2(z, x);
+      const k = 1 + (1 - y / 0.62) * (0.1 * Math.sin(a * 9 + y * 4) + 0.05 * Math.sin(a * 17 + 1)) + 0.02 * Math.sin(a * 5);
+      p.setXYZ(i, x * k * 1.06, y + 0.05, z * k * 0.9);
+    }
+    body.computeVertexNormals();
+    b.add(cloak, body, undefined, 5);
+    // red lining showing where the cloak falls open
+    b.add(lining, new THREE.BoxGeometry(0.05, 0.42, 0.02), trs(0.015, 0.29, 0.128, -0.1, 0, 0.03));
+    b.add(leather, new THREE.TorusGeometry(0.118, 0.012, 6, 26), trs(0, 0.43, 0, Math.PI / 2, 0, 0, 1.08, 0.94, 1));
+    b.add(f.gold, new THREE.BoxGeometry(0.034, 0.03, 0.012), trs(0, 0.43, 0.122));
+    // shoulders, head in the shade of a pointed hood
+    const sh = new THREE.SphereGeometry(0.1, 16, 10);
+    b.add(cloak, sh, trs(0, 0.6, 0, 0, 0, 0, 1.55, 0.62, 1.0), 5);
+    b.add(skin, new THREE.SphereGeometry(0.058, 14, 10), trs(0, 0.715, 0.022, 0, 0, 0, 0.92, 1.1, 1));
+    b.add(f.dark, new THREE.SphereGeometry(0.05, 10, 8), trs(0, 0.69, 0.046, 0, 0, 0, 0.9, 0.6, 0.72)); // beard
+    const hood = new THREE.SphereGeometry(0.088, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.74);
+    const hp = hood.attributes.position;
+    for (let i = 0; i < hp.count; i++) {
+      const y = hp.getY(i);
+      const z = hp.getZ(i);
+      if (z > 0.03) hp.setZ(i, 0.03 + (z - 0.03) * 0.35 + Math.max(0, y) * 0.5); // cut the face opening, keep the brow
+      if (z < 0 && y > 0.02) hp.setZ(i, z - (y - 0.02) * 0.9); // hanging tip
+    }
+    hood.computeVertexNormals();
+    b.add(cloak, hood, trs(0, 0.735, -0.008, -0.12, 0, 0, 1, 1.15, 1.05), 5);
+    // arm with cudgel, sack of stolen goods
+    b.add(cloak, new THREE.CapsuleGeometry(0.036, 0.17, 4, 10), trs(0.155, 0.5, 0.05, -0.75, 0, 0.28), 5);
+    b.add(skin, new THREE.SphereGeometry(0.027, 9, 7), trs(0.178, 0.425, 0.125));
+    const club = new THREE.CylinderGeometry(0.03, 0.014, 0.4, 9);
+    b.add(f.timber, club, trs(0.19, 0.56, 0.155, 0.32, 0, -0.12), 5);
+    const sack = new THREE.SphereGeometry(0.085, 14, 11);
+    const sp = sack.attributes.position;
+    for (let i = 0; i < sp.count; i++) {
+      const a = Math.atan2(sp.getZ(i), sp.getX(i));
+      const y = sp.getY(i);
+      const k = 1 + 0.06 * Math.sin(a * 7) * (y > 0 ? 1.6 : 0.5) - Math.max(0, y) * 2.6;
+      sp.setX(i, sp.getX(i) * k);
+      sp.setZ(i, sp.getZ(i) * k);
+    }
+    sack.computeVertexNormals();
+    b.add(leather, sack, trs(-0.15, 0.49, -0.045, 0, 0, 0.35, 1, 1.25, 1));
+    const g = b.build(geos);
+    g.scale.setScalar(1.12);
+    const out = new THREE.Group();
+    out.add(g);
+    return out;
+  });
+
+  return {
+    settlement, city, road, ship, pier, robber,
+    dispose: () => {
+      for (const g of geos) g.dispose();
+      for (const m of mats) m.dispose();
+      cache.clear();
+    },
+  };
+}
+
+/** Outer group is what the board moves and animates; inner transforms stay untouched. */
+export function wrap(inner: THREE.Object3D): THREE.Group {
+  const g = new THREE.Group();
+  g.add(inner);
+  return g;
+}
+
+// ---------------------------------------------------------------------------
+// Tokens, harbours, robber
+// ---------------------------------------------------------------------------
+
+const SAIL_W = 1.16;
+const SAIL_H = 1.02;
+
+function sailGeometry(belly: number): THREE.BufferGeometry {
+  const g = new THREE.PlaneGeometry(SAIL_W, SAIL_H, 16, 14);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const u = p.getX(i) / SAIL_W;
+    const v = p.getY(i) / SAIL_H + 0.5;
+    const puff = Math.cos(u * Math.PI) * Math.sin(Math.pow(v, 0.8) * Math.PI) ** 0.8;
+    p.setX(i, p.getX(i) * (0.94 + 0.06 * (1 - v)));
+    // foot of the sail curves up between the two sheets
+    p.setY(i, p.getY(i) + (1 - v) * 0.09 * Math.cos(u * Math.PI));
+    p.setZ(i, belly * puff);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+export function buildTokensPortsAndRobber(board: BoardState, kit: ArtKit, props: PropKit, pieces: PieceKit, lettering: LetteringKit): TokensPortsRobberHandle {
   const root = new THREE.Group();
-  root.name = 'hexhaven_tokens_ports_caravels';
+  root.name = 'hexhaven_tokens_harbours';
   const geos: THREE.BufferGeometry[] = [];
   const mats: THREE.Material[] = [];
   const boats: BoatAnimItem[] = [];
   const portHandles: PortHandle[] = [];
   const portHitMeshes: THREE.Mesh[] = [];
   const tokenGroups = new Map<string, { group: THREE.Group; baseY: number }>();
-
   const vertexById = new Map(board.vertices.map((v) => [v.id, v]));
+  const f = props.flat;
 
-  // 1. High-contrast ivory parchment NUMBER TOKENS with thin walnut rims
-  const tokenDiscGeo = new THREE.CylinderGeometry(0.55, 0.59, 0.11, 32);
-  const tokenRimGeo = new THREE.TorusGeometry(0.56, 0.036, 10, 32);
-  tokenRimGeo.rotateX(Math.PI / 2);
-  const tokenShadowGeo = new THREE.PlaneGeometry(1.38, 1.38);
-  tokenShadowGeo.rotateX(-Math.PI / 2);
-  geos.push(tokenDiscGeo, tokenRimGeo, tokenShadowGeo);
-
-  const rimMat = new THREE.MeshStandardMaterial({
-    color: 0x5c3c22,
-    map: textures.darkWood.map,
-    roughness: 0.56,
-    metalness: 0.1,
-  });
-  const tokenShadowMat = new THREE.MeshBasicMaterial({
-    map: textures.contactShadow,
-    transparent: true,
-    opacity: 0.72,
-    depthWrite: false,
-  });
-  mats.push(rimMat, tokenShadowMat);
-
+  // --- number tokens ---
+  const body = new THREE.LatheGeometry([[0, 0], [0.49, 0], [0.515, 0.02], [0.515, 0.05], [0.49, 0.078], [0.455, 0.084], [0, 0.084]].map(([x, y]) => new THREE.Vector2(x, y)), 56);
+  const face = new THREE.CircleGeometry(0.475, 56);
+  face.rotateX(-Math.PI / 2); // u to the right (+X), v away from the viewer (-Z): upright by construction
+  geos.push(body, face);
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0xdcc69a, roughness: 0.62 });
+  mats.push(bodyMat);
+  const tokenY = HEX_TOP_Y + 0.006;
   for (const hex of board.hexes) {
     if (hex.numberToken === null) continue;
     const xz = boardToWorldXZ(hex.center.x, hex.center.y);
-    const tokTex = textures.createTokenTexture(hex.numberToken, hex.pips);
-    const faceMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: tokTex,
-      bumpMap: textures.parchmentBump,
-      bumpScale: 0.012,
-      roughness: 0.76,
-      metalness: 0.0,
-      emissive: 0xfff8e6,
-      emissiveIntensity: 0.14,
-    });
-    const edgeMat = new THREE.MeshStandardMaterial({ color: 0xe6d4ae, roughness: 0.8 });
-    mats.push(faceMat, edgeMat);
-
+    const faceMat = new THREE.MeshStandardMaterial({ map: lettering.token(hex.numberToken, hex.pips), roughness: 0.66, emissive: 0xffffff, emissiveMap: lettering.token(hex.numberToken, hex.pips), emissiveIntensity: 0.16 });
+    mats.push(faceMat);
     const g = new THREE.Group();
-    g.position.set(xz.x, HEX_TOP_Y + 0.056, xz.z);
-
-    const disc = new THREE.Mesh(tokenDiscGeo, [edgeMat, faceMat, edgeMat]);
-    disc.castShadow = true;
-    disc.receiveShadow = true;
-    const rim = new THREE.Mesh(tokenRimGeo, rimMat);
-    rim.position.y = 0.01;
-    const sh = new THREE.Mesh(tokenShadowGeo, tokenShadowMat);
-    sh.position.y = -0.042;
-    g.add(disc, rim, sh);
+    g.position.set(xz.x, tokenY, xz.z);
+    const disc = new THREE.Mesh(body, bodyMat);
+    disc.castShadow = disc.receiveShadow = true;
+    const top = new THREE.Mesh(face, faceMat);
+    top.position.y = 0.0852;
+    top.receiveShadow = true;
+    const sh = new THREE.Mesh(props.decal, props.decalMat);
+    sh.position.y = 0.004;
+    sh.scale.set(1.36, 1, 1.36);
+    for (const m of [disc, top, sh]) m.raycast = () => {};
+    g.add(sh, disc, top);
     root.add(g);
-
-    tokenGroups.set(hex.id, { group: g, baseY: HEX_TOP_Y + 0.056 });
+    tokenGroups.set(hex.id, { group: g, baseY: tokenY });
   }
 
-  // 2. Proud 2.4× HARBOR CARAVELS, sturdy jetties with pilings & dockside brass bollards
-  const bollardGeo = new THREE.CylinderGeometry(0.11, 0.14, 0.14, 14);
-  const bollardCapGeo = new THREE.SphereGeometry(0.085, 12, 8);
-  const portRingGeo = new THREE.TorusGeometry(0.32, 0.055, 10, 26);
-  portRingGeo.rotateX(-Math.PI / 2);
-  // Safeguard 4: Large invisible proxy wraps the entire 2.4× ship & sail cleanly
-  const portHitGeo = new THREE.BoxGeometry(1.9, 2.2, 1.9);
-  const pilingGeo = new THREE.CylinderGeometry(0.055, 0.065, 0.56, 8);
-  geos.push(bollardGeo, bollardCapGeo, portRingGeo, portHitGeo, pilingGeo);
+  // --- harbours ---
+  const ringGeo = new THREE.TorusGeometry(0.3, 0.032, 10, 36);
+  ringGeo.rotateX(-Math.PI / 2);
+  const hitGeo = new THREE.BoxGeometry(1.7, 2.3, 1.7);
+  const frontSail = sailGeometry(0.2);
+  const backSail = sailGeometry(-0.2);
+  geos.push(ringGeo, hitGeo, frontSail, backSail);
+  const ringMat = new THREE.MeshStandardMaterial({ color: 0xf4c552, emissive: 0xd98a14, emissiveIntensity: 0.9, roughness: 0.3, metalness: 0.5 });
+  const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+  mats.push(ringMat, hitMat);
 
-  const brassBollardMat = new THREE.MeshStandardMaterial({
-    color: 0xd4a442,
-    roughness: 0.28,
-    metalness: 0.82,
-  });
-  const portRingMat = new THREE.MeshStandardMaterial({
-    color: 0x22d3ee,
-    emissive: 0x0891b2,
-    emissiveIntensity: 0.78,
-    roughness: 0.28,
-    metalness: 0.25,
-  });
-  const hitMat = new THREE.MeshBasicMaterial({
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-  });
-  const pilingMat = new THREE.MeshStandardMaterial({
-    color: 0x4f3520,
-    roughness: 0.9,
-  });
-  mats.push(brassBollardMat, portRingMat, hitMat, pilingMat);
-
-  // Default camera lies toward (+0.14, +1.48, +1.16) — angle ship sails gracefully toward it!
-  const defaultCamXZ = new THREE.Vector2(0.14, 1.16).normalize();
-
-  for (let i = 0; i < board.ports.length; i++) {
-    const port = board.ports[i];
+  board.ports.forEach((port, i) => {
     const v1 = vertexById.get(port.vertexIds[0]);
     const v2 = vertexById.get(port.vertexIds[1]);
-    if (!v1 || !v2) continue;
-
+    if (!v1 || !v2) return;
     const p1 = boardToWorldXZ(v1.position.x, v1.position.y);
     const p2 = boardToWorldXZ(v2.position.x, v2.position.y);
-    const midX = (p1.x + p2.x) / 2;
-    const midZ = (p1.z + p2.z) / 2;
+    const mid = { x: (p1.x + p2.x) / 2, z: (p1.z + p2.z) / 2 };
+    // true edge normal (not the direction from the board centre), so piers leave the coast squarely
+    const ex = p2.x - p1.x;
+    const ez = p2.z - p1.z;
+    const el = Math.hypot(ex, ez);
+    let nx = ez / el;
+    let nz = -ex / el;
+    if (nx * mid.x + nz * mid.z < 0) { nx = -nx; nz = -nz; }
 
-    // Outward coastal normal (pointing cleanly away from island center)
-    let outLen = Math.hypot(midX, midZ);
-    let nx = outLen > 0.001 ? midX / outLen : 1;
-    let nz = outLen > 0.001 ? midZ / outLen : 0;
+    // Square-rigged ships show their sail along the keel, so they ride roughly bow-on or stern-on to the
+    // default camera: outward bound, swung a little towards their own stretch of coast.
+    const sgn = nz >= -0.05 ? 1 : -1;
+    let hx = nx * 0.42;
+    let hz = sgn;
+    const hl = Math.hypot(hx, hz);
+    hx /= hl;
+    hz /= hl;
+    const along = Math.abs(hx * nx + hz * nz);
+    const halfHull = 1.12 * along + 0.42 * (1 - along);
+    const dist = 0.98 + halfHull;
+    const sx = mid.x + nx * dist;
+    const sz = mid.z + nz * dist;
+    const dock = { x: mid.x + nx * 1.0, z: mid.z + nz * 1.0 };
 
-    // Safeguard 1: Push 2.4× caravel cleanly offshore so bowsprits never clip cliffs or neighbors
-    const dockX = midX + nx * 1.12;
-    const dockZ = midZ + nz * 1.12;
-    const shipX = midX + nx * 2.02;
-    const shipZ = midZ + nz * 2.02;
-
-    const portGroup = new THREE.Group();
-    const pierMaterials: THREE.MeshStandardMaterial[] = [];
-    const pierMat = new THREE.MeshStandardMaterial({
-      color: 0xa67c52,
-      map: textures.pierWood.map,
-      bumpMap: textures.pierWood.bumpMap,
-      bumpScale: 0.032,
-      roughness: 0.84,
-    });
-    mats.push(pierMat);
-    pierMaterials.push(pierMat);
-
-    // Sturdy weathered timber jetties with vertical wooden pilings
-    const addPier = (fromX: number, fromZ: number, toX: number, toZ: number) => {
-      const dx = toX - fromX;
-      const dz = toZ - fromZ;
+    const group = new THREE.Group();
+    root.add(group);
+    for (const p of [p1, p2]) {
+      // start at the foot of the coastal plaza and run to the shared quay
+      const from = { x: p.x + nx * 0.16 + (mid.x - p.x) * 0.1, z: p.z + nz * 0.16 + (mid.z - p.z) * 0.1 };
+      const dx = dock.x - from.x;
+      const dz = dock.z - from.z;
       const len = Math.hypot(dx, dz);
-      const bGeo = new THREE.BoxGeometry(len, 0.095, 0.24);
-      geos.push(bGeo);
-      const beam = new THREE.Mesh(bGeo, pierMat);
-      beam.position.set((fromX + toX) / 2, 0.24, (fromZ + toZ) / 2);
-      beam.rotation.y = -Math.atan2(dz, dx);
-      beam.castShadow = true;
-      beam.receiveShadow = true;
-      portGroup.add(beam);
-
-      // Driven vertical pilings seated into the shallow seabed
-      const count = Math.max(2, Math.round(len / 0.52));
-      for (let k = 0; k <= count; k++) {
-        const f = k / count;
-        const px = fromX + dx * f;
-        const pz = fromZ + dz * f;
-        const perpX = (-dz / Math.max(0.001, len)) * 0.11;
-        const perpZ = (dx / Math.max(0.001, len)) * 0.11;
-        for (const side of [-1, 1]) {
-          const post = new THREE.Mesh(pilingGeo, pilingMat);
-          post.position.set(px + perpX * side, 0.0, pz + perpZ * side);
-          post.castShadow = true;
-          portGroup.add(post);
-        }
+      const n = Math.max(2, Math.round(len / 0.44));
+      for (let k = 0; k < n; k++) {
+        const t = (k + 0.5) / n;
+        const s = pieces.pier();
+        s.position.set(from.x + dx * t, 0.0, from.z + dz * t);
+        s.rotation.y = Math.atan2(dx, dz);
+        s.scale.z = (len / n / 0.49) * 1.06;
+        group.add(s);
       }
+    }
+    const quay = new PartBin();
+    quay.add(f.plank, new THREE.BoxGeometry(0.46, 0.03, 0.34), trs(0, 0.355, 0), 4);
+    for (const a of [-1, 1]) for (const c of [-1, 1]) quay.add(f.timber, new THREE.CylinderGeometry(0.026, 0.03, 0.72, 8), trs(a * 0.21, 0.1, c * 0.15), 4);
+    quay.add(f.timber, new THREE.CylinderGeometry(0.036, 0.04, 0.1, 9), trs(-0.14, 0.41, 0.08), 4);
+    quay.add(f.plank, new THREE.BoxGeometry(0.1, 0.085, 0.085), trs(0.12, 0.412, -0.04, 0, 0.3, 0), 5);
+    quay.add(f.plank, new THREE.CylinderGeometry(0.036, 0.036, 0.09, 10), trs(0.04, 0.415, 0.08), 5);
+    const q = quay.build(geos);
+    q.position.set(dock.x, 0, dock.z);
+    q.rotation.y = Math.atan2(nx, nz);
+    group.add(q);
+
+    const boat = new THREE.Group();
+    const yaw = -Math.atan2(hz, hx); // model bow points along +X
+    boat.position.set(sx, 0, sz);
+    boat.rotation.y = yaw;
+    boat.add(pieces.ship());
+
+    // Trade sail: two single-sided faces share one curved surface, each with its own forward-reading UVs.
+    const sail = new THREE.Group();
+    sail.position.set(0.14, 1.02, 0);
+    const mat = new THREE.MeshStandardMaterial({ map: lettering.sail(port.type), roughness: 0.86, emissive: 0xffffff, emissiveMap: lettering.sail(port.type), emissiveIntensity: 0.14 });
+    mats.push(mat);
+    const front = new THREE.Mesh(frontSail, mat);
+    front.position.z = 0.03;
+    const back = new THREE.Mesh(backSail, mat);
+    back.rotation.y = Math.PI;
+    back.position.z = 0.024;
+    const yard = new PartBin();
+    yard.add(f.timber, new THREE.CylinderGeometry(0.02, 0.02, SAIL_W + 0.16, 8), trs(0, SAIL_H / 2 + 0.015, 0.02, 0, 0, Math.PI / 2), 4);
+    sail.add(front, back, yard.build(geos));
+    for (const m of [front, back]) {
+      m.castShadow = m === front;
+      m.raycast = () => {};
+    }
+    boat.add(sail);
+    group.add(boat);
+    boats.push({ group: boat, sail, x: sx, z: sz, yaw, phase: i * 1.17 });
+
+    const ring = (p: { x: number; z: number }) => {
+      const r = new THREE.Mesh(ringGeo, ringMat);
+      r.position.set(p.x, HEX_TOP_Y + 0.05, p.z);
+      r.visible = false;
+      r.raycast = () => {};
+      group.add(r);
+      return r;
     };
-    addPier(p1.x, p1.z, dockX, dockZ);
-    addPier(p2.x, p2.z, dockX, dockZ);
-
-    // Compact dockside brass mooring bollards at the jetty head (replaces oversized floating circles)
-    const bollard1 = new THREE.Mesh(bollardGeo, brassBollardMat);
-    bollard1.position.set(dockX, 0.30, dockZ);
-    bollard1.castShadow = true;
-    const cap1 = new THREE.Mesh(bollardCapGeo, brassBollardMat);
-    cap1.position.set(dockX, 0.39, dockZ);
-    const bollard2 = new THREE.Mesh(bollardGeo, brassBollardMat);
-    bollard2.scale.setScalar(0.7);
-    bollard2.position.set(p1.x + nx * 0.28, HEX_TOP_Y + 0.03, p1.z + nz * 0.28);
-    portGroup.add(bollard1, cap1, bollard2);
-
-    // Crisp Show Ports highlight rings around the TWO coastal port vertices (Safeguard 4)
-    const r1 = new THREE.Mesh(portRingGeo, portRingMat);
-    r1.position.set(p1.x, HEX_TOP_Y + 0.095, p1.z);
-    r1.visible = false;
-    const r2 = new THREE.Mesh(portRingGeo, portRingMat);
-    r2.position.set(p2.x, HEX_TOP_Y + 0.095, p2.z);
-    r2.visible = false;
-    portGroup.add(r1, r2);
-
-    // 2.4× proud Mediterranean harbor caravel angled gracefully toward default camera view
-    const { boat, sailPivot } = createCaravelGroup(port, textures, geos, mats);
-    boat.position.set(shipX, 0.08, shipZ);
-    const tangentYaw = Math.atan2(nx, nz) + Math.PI / 2;
-    boat.rotation.y = tangentYaw;
-
-    // Twist sail pivot slightly toward the default isometric viewer so trade ratio reads at a glance
-    const toCamAngle = Math.atan2(defaultCamXZ.x, defaultCamXZ.y);
-    const sailLocalAngle = toCamAngle - tangentYaw;
-    sailPivot.rotation.y = sailLocalAngle * 0.85;
-    portGroup.add(boat);
-
-    boats.push({
-      group: boat,
-      sailPivot,
-      baseY: 0.08,
-      phase: i * 1.17,
-      baseRotY: tangentYaw,
-    });
-
-    // Safeguard 4: Large invisible port hitbox wrapping the entire 2.4× ship & sail
-    const pHit = new THREE.Mesh(portHitGeo, hitMat);
-    pHit.position.set(shipX, 1.05, shipZ);
-    pHit.userData = { portId: port.id };
-    portGroup.add(pHit);
-    portHitMeshes.push(pHit);
-
-    root.add(portGroup);
-    portHandles.push({
-      port,
-      group: portGroup,
-      pierMaterials,
-      ring1: r1,
-      ring2: r2,
-      bollard1,
-      bollard2,
-      hitMesh: pHit,
-    });
-  }
-
-  // 3. Sculpted Gunmetal-Iron & Obsidian ROBBER PAWN neatly offset beside center token
-  const startHex =
-    board.hexes.find((h) => h.id === board.robberHexId) ?? board.hexes[0];
-  const startXZ = boardToWorldXZ(startHex.center.x, startHex.center.y);
-  const startNumbered = startHex.numberToken !== null;
-  const startPos = new THREE.Vector3(
-    startXZ.x,
-    HEX_TOP_Y + 0.02,
-    startNumbered ? startXZ.z + ROBBER_LEDGE_OFFSET_Z : startXZ.z,
-  );
-
-  const robberRoot = new THREE.Group();
-  robberRoot.position.copy(startPos);
-  const pawnBody = new THREE.Group();
-
-  const ironMat = new THREE.MeshStandardMaterial({
-    color: 0x262930,
-    roughness: 0.42,
-    metalness: 0.62,
+    const hit = new THREE.Mesh(hitGeo, hitMat);
+    hit.position.set(sx, 1.0, sz);
+    hit.userData = { portId: port.id };
+    group.add(hit);
+    portHitMeshes.push(hit);
+    portHandles.push({ port, ring1: ring(p1), ring2: ring(p2), hitMesh: hit });
   });
-  const robeMat = new THREE.MeshStandardMaterial({
-    color: 0x15171b,
-    roughness: 0.72,
-    metalness: 0.14,
-  });
-  const brassMat = new THREE.MeshStandardMaterial({
-    color: 0xc9963b,
-    roughness: 0.34,
-    metalness: 0.78,
-  });
-  mats.push(ironMat, robeMat, brassMat);
 
-  const pedGeo = new THREE.CylinderGeometry(0.24, 0.28, 0.10, 20);
-  const trimGeo = new THREE.TorusGeometry(0.22, 0.026, 10, 22);
-  trimGeo.rotateX(Math.PI / 2);
-  const torsoGeo = new THREE.CylinderGeometry(0.11, 0.22, 0.56, 18);
-  const shoulderGeo = new THREE.SphereGeometry(0.17, 14, 10);
-  const headGeo = new THREE.SphereGeometry(0.125, 16, 12);
-  const hoodGeo = new THREE.ConeGeometry(0.15, 0.24, 12);
-  geos.push(pedGeo, trimGeo, torsoGeo, shoulderGeo, headGeo, hoodGeo);
+  // --- robber ---
+  const startHex = board.hexes.find((h) => h.id === board.robberHexId) ?? board.hexes[0];
+  const startPos = robberSpot(startHex);
+  const rRoot = new THREE.Group();
+  rRoot.position.copy(startPos);
+  const pawn = new THREE.Group();
+  pawn.add(pieces.robber());
+  const shadow = new THREE.Mesh(props.decal, props.decalMat);
+  shadow.position.y = 0.008;
+  shadow.scale.set(0.72, 1, 0.72);
+  shadow.raycast = () => {};
+  rRoot.add(shadow, pawn);
+  root.add(rRoot);
 
-  const ped = new THREE.Mesh(pedGeo, ironMat);
-  ped.position.y = 0.05;
-  ped.castShadow = true;
-  const trim = new THREE.Mesh(trimGeo, brassMat);
-  trim.position.y = 0.1;
-  const torso = new THREE.Mesh(torsoGeo, robeMat);
-  torso.position.y = 0.38;
-  torso.castShadow = true;
-  const shoulders = new THREE.Mesh(shoulderGeo, ironMat);
-  shoulders.scale.set(1.1, 0.6, 0.85);
-  shoulders.position.y = 0.62;
-  shoulders.castShadow = true;
-  const head = new THREE.Mesh(headGeo, robeMat);
-  head.position.y = 0.78;
-  const hood = new THREE.Mesh(hoodGeo, ironMat);
-  hood.position.set(0, 0.88, -0.02);
-  hood.rotation.x = -0.18;
-  hood.castShadow = true;
-
-  pawnBody.add(ped, trim, torso, shoulders, head, hood);
-  robberRoot.add(pawnBody);
-
-  const robShadowGeo = new THREE.PlaneGeometry(0.84, 0.84);
-  robShadowGeo.rotateX(-Math.PI / 2);
-  const robShadow = new THREE.Mesh(robShadowGeo, tokenShadowMat);
-  robShadow.position.y = 0.012;
-  robberRoot.add(robShadow);
-  geos.push(robShadowGeo);
-
-  const auraGeo = new THREE.RingGeometry(0.28, 0.42, 24);
-  auraGeo.rotateX(-Math.PI / 2);
-  const auraMat = new THREE.MeshBasicMaterial({
-    color: 0xdc2626,
-    transparent: true,
-    opacity: 0.45,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  geos.push(auraGeo);
-  mats.push(auraMat);
-  const aura = new THREE.Mesh(auraGeo, auraMat);
-  aura.position.y = 0.02;
-  robberRoot.add(aura);
-
-  root.add(robberRoot);
+  const sailYaw = new Map<BoatAnimItem, number>();
+  let tokenYaw: number | null = null;
+  const damp = THREE.MathUtils.damp;
+  const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
   return {
     root,
@@ -737,18 +637,44 @@ export function buildTokensPortsAndRobber(
     portHitMeshes,
     tokenGroups,
     robber: {
-      root: robberRoot,
-      pawnBody,
-      shadow: robShadow,
-      aura,
-      currentHexId: startHex.id,
-      currentPos: startPos.clone(),
-      startPos: startPos.clone(),
-      targetPos: startPos.clone(),
-      isOnNumberedHex: startNumbered,
-      hopProgress: 1,
-      hopDuration: 0.45,
-      hopPeak: 1.5,
+      root: rRoot, pawnBody: pawn, shadow, currentHexId: startHex.id,
+      currentPos: startPos.clone(), startPos: startPos.clone(), targetPos: startPos.clone(),
+      hopProgress: 1, hopDuration: 0.45, hopPeak: 1.5, landing: 1,
+    },
+    faceCamera: (cx, cz, dt) => {
+      const goal = Math.hypot(cx, cz) < 0.05 ? tokenYaw ?? 0 : Math.atan2(cx, cz);
+      tokenYaw = tokenYaw === null ? goal : tokenYaw + wrapAngle(goal - tokenYaw) * (1 - Math.exp(-9 * dt));
+      for (const t of tokenGroups.values()) t.group.rotation.y = tokenYaw;
+      pawn.rotation.y = tokenYaw - 0.25;
+      for (const b of boats) {
+        // the bow is at +90 deg in ship space; past the beam the other face of the sail is the readable one
+        let off = wrapAngle(Math.atan2(cx - b.x, cz - b.z) - b.yaw - Math.PI / 2);
+        if (Math.abs(off) > Math.PI / 2) off = wrapAngle(off - Math.PI);
+        const goalYaw = Math.PI / 2 + THREE.MathUtils.clamp(off, -1.05, 1.05); // yards brace up to 60 deg
+        const cur = sailYaw.get(b) ?? goalYaw;
+        const next = damp(cur, goalYaw, 4, dt);
+        sailYaw.set(b, next);
+        b.sail.rotation.y = next;
+      }
+    },
+    updateBoats: (t) => {
+      for (const b of boats) {
+        // sample the drawn swell at bow, stern and beam: heave, pitch and roll come from the same water
+        const c = Math.cos(b.yaw);
+        const s = Math.sin(b.yaw);
+        const bow = oceanHeight(b.x + c * 0.9, b.z - s * 0.9, t);
+        const stern = oceanHeight(b.x - c * 0.9, b.z + s * 0.9, t);
+        const port = oceanHeight(b.x + s * 0.4, b.z + c * 0.4, t);
+        const star = oceanHeight(b.x - s * 0.4, b.z - c * 0.4, t);
+        b.group.position.y = (bow + stern) * 0.5 + Math.sin(t * 1.1 + b.phase) * 0.012;
+        b.group.rotation.set(
+          (star - port) * 0.9 + Math.sin(t * 0.9 + b.phase) * 0.028,
+          b.yaw + Math.sin(t * 0.31 + b.phase) * 0.02,
+          (bow - stern) * 0.55 + Math.sin(t * 0.7 + b.phase * 1.3) * 0.012,
+          'YXZ',
+        );
+        b.sail.scale.z = 1 + Math.sin(t * 1.7 + b.phase) * 0.1 + Math.sin(t * 4.3 + b.phase) * 0.03;
+      }
     },
     dispose: () => {
       for (const g of geos) g.dispose();
@@ -757,9 +683,15 @@ export function buildTokensPortsAndRobber(
   };
 }
 
-// ============================================================================
-// Longest Road DFS Solver
-// ============================================================================
+export function robberSpot(hex: { center: { x: number; y: number }; numberToken: number | null }): THREE.Vector3 {
+  const xz = boardToWorldXZ(hex.center.x, hex.center.y);
+  const beside = hex.numberToken !== null;
+  return new THREE.Vector3(xz.x + (beside ? ROBBER_OFFSET.x : 0), HEX_TOP_Y + 0.006, xz.z + (beside ? ROBBER_OFFSET.z : 0));
+}
+
+// ---------------------------------------------------------------------------
+// Player pieces, legal-move targets, coach marker
+// ---------------------------------------------------------------------------
 
 function computeLongestRoadEdges(board: BoardState, holderId: string): Set<string> {
   const playerEdges = board.edges.filter((e) => e.hasRoad && e.ownerId === holderId);
@@ -803,499 +735,12 @@ function computeLongestRoadEdges(board: BoardState, holderId: string): Set<strin
   return new Set(best);
 }
 
-// ============================================================================
-// Upgraded Multi-Part Medieval Miniatures (Roads, Homesteads, Citadels)
-// ============================================================================
-
-function createRoadMesh(
-  p1: { x: number; z: number },
-  p2: { x: number; z: number },
-  colorHex: string,
-  darkHex: string,
-  isLongestChain: boolean,
-  textures: TextureBundle,
-  geos: THREE.BufferGeometry[],
-  mats: THREE.Material[],
-  longestRoadMats: THREE.MeshStandardMaterial[],
-): THREE.Group {
-  const dx = p2.x - p1.x;
-  const dz = p2.z - p1.z;
-  const fullLen = Math.hypot(dx, dz);
-  const roadLen = Math.max(0.56, fullLen * 0.72);
-  const angle = Math.atan2(dz, dx);
-
-  const custom = tryCloneCustomModel('road');
-  if (custom) {
-    custom.position.set((p1.x + p2.x) / 2, HEX_TOP_Y + 0.02, (p1.z + p2.z) / 2);
-    custom.rotation.y = -angle;
-    return custom;
-  }
-
-  const group = new THREE.Group();
-  group.position.set((p1.x + p2.x) / 2, HEX_TOP_Y + 0.024, (p1.z + p2.z) / 2);
-  group.rotation.y = -angle;
-
-  // Raised stone-and-timber medieval trade causeway with interlocking cobble bevels
-  const stoneBedGeo = new THREE.BoxGeometry(roadLen + 0.10, 0.068, 0.27);
-  const curbGeo = new THREE.BoxGeometry(roadLen + 0.06, 0.098, 0.048);
-  const inlayGeo = new THREE.BoxGeometry(roadLen - 0.02, 0.082, 0.145);
-  const postGeo = new THREE.CylinderGeometry(0.036, 0.044, 0.155, 8);
-  const cobbleGeo = new THREE.BoxGeometry(0.09, 0.016, 0.125);
-  geos.push(stoneBedGeo, curbGeo, inlayGeo, postGeo, cobbleGeo);
-
-  const stoneMat = new THREE.MeshStandardMaterial({
-    color: 0xc2b298,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.04,
-    roughness: 0.86,
-  });
-  const curbMat = new THREE.MeshStandardMaterial({
-    color: 0x91826d,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.036,
-    roughness: 0.88,
-  });
-  const inlayMat = new THREE.MeshStandardMaterial({
-    color: colorHex,
-    bumpMap: textures.paintedGrain,
-    bumpScale: 0.02,
-    roughness: 0.34,
-    metalness: 0.08,
-  });
-  const capMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(darkHex).lerp(new THREE.Color('#fff5df'), 0.2),
-    roughness: 0.32,
-    metalness: 0.12,
-  });
-  mats.push(stoneMat, curbMat, inlayMat, capMat);
-
-  const bed = new THREE.Mesh(stoneBedGeo, stoneMat);
-  bed.position.y = 0.032;
-  bed.castShadow = true;
-  bed.receiveShadow = true;
-
-  const curbN = new THREE.Mesh(curbGeo, curbMat);
-  curbN.position.set(0, 0.048, 0.114);
-  curbN.castShadow = true;
-  curbN.receiveShadow = true;
-  const curbS = new THREE.Mesh(curbGeo, curbMat);
-  curbS.position.set(0, 0.048, -0.114);
-  curbS.castShadow = true;
-  curbS.receiveShadow = true;
-
-  const inlay = new THREE.Mesh(inlayGeo, inlayMat);
-  inlay.position.y = 0.062;
-  inlay.castShadow = true;
-  inlay.receiveShadow = true;
-
-  group.add(bed, curbN, curbS, inlay);
-
-  // Subtle interlocking cobble step bevels along the heraldic center strip
-  const cobCount = 4;
-  for (let i = 0; i < cobCount; i++) {
-    const cx = -roadLen * 0.32 + (i / (cobCount - 1)) * roadLen * 0.64;
-    const cob = new THREE.Mesh(cobbleGeo, capMat);
-    cob.position.set(cx, 0.104, 0);
-    cob.receiveShadow = true;
-    group.add(cob);
-  }
-
-  // Corner milestone bollards
-  for (const sx of [-roadLen * 0.45, roadLen * 0.45]) {
-    const p = new THREE.Mesh(postGeo, capMat);
-    p.position.set(sx, 0.078, 0);
-    p.castShadow = true;
-    group.add(p);
-  }
-
-  // Subtle golden shimmer rails along the Longest Road holder's continuous chain
-  if (isLongestChain) {
-    const railGeo = new THREE.BoxGeometry(roadLen + 0.04, 0.034, 0.03);
-    geos.push(railGeo);
-    const goldRailMat = new THREE.MeshStandardMaterial({
-      color: 0xfde047,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 0.65,
-      roughness: 0.24,
-      metalness: 0.82,
-    });
-    mats.push(goldRailMat);
-    longestRoadMats.push(goldRailMat);
-
-    const railN = new THREE.Mesh(railGeo, goldRailMat);
-    railN.position.set(0, 0.108, 0.095);
-    const railS = new THREE.Mesh(railGeo, goldRailMat);
-    railS.position.set(0, 0.108, -0.095);
-    group.add(railN, railS);
-  }
-
-  return group;
-}
-
-function createSettlementMesh(
-  pos: { x: number; z: number },
-  colorHex: string,
-  darkHex: string,
-  textures: TextureBundle,
-  geos: THREE.BufferGeometry[],
-  mats: THREE.Material[],
-  flutterFlags: FlutterFlagItem[],
-  idxSeed: number,
-): THREE.Group {
-  const custom = tryCloneCustomModel('settlement');
-  if (custom) {
-    custom.position.set(pos.x, HEX_TOP_Y + 0.02, pos.z);
-    return custom;
-  }
-
-  const group = new THREE.Group();
-  group.position.set(pos.x, HEX_TOP_Y + 0.02, pos.z);
-  group.rotation.y = Math.PI * 0.16;
-
-  // Multi-part medieval village homestead on a curved stone plinth
-  const padGeo = new THREE.CylinderGeometry(0.35, 0.39, 0.082, 20);
-  const padRimGeo = new THREE.TorusGeometry(0.355, 0.022, 8, 24);
-  padRimGeo.rotateX(Math.PI / 2);
-  const bodyGeo = new THREE.BoxGeometry(0.36, 0.27, 0.31);
-  const beamHGeo = new THREE.BoxGeometry(0.388, 0.03, 0.338);
-  const beamVGeo = new THREE.BoxGeometry(0.034, 0.28, 0.034);
-  const roofGeo = new THREE.ConeGeometry(0.34, 0.28, 4);
-  roofGeo.rotateY(Math.PI / 4);
-  const gableGeo = new THREE.BoxGeometry(0.41, 0.028, 0.06);
-  const dormerGeo = new THREE.BoxGeometry(0.11, 0.11, 0.14);
-  const chimneyGeo = new THREE.BoxGeometry(0.075, 0.24, 0.075);
-  const doorGeo = new THREE.BoxGeometry(0.085, 0.135, 0.02);
-  const winGeo = new THREE.BoxGeometry(0.065, 0.065, 0.02);
-  const porchGeo = new THREE.BoxGeometry(0.28, 0.03, 0.13);
-  const fencePostGeo = new THREE.CylinderGeometry(0.014, 0.016, 0.095, 6);
-  const fenceRailGeo = new THREE.BoxGeometry(0.24, 0.016, 0.016);
-  const poleGeo = new THREE.CylinderGeometry(0.012, 0.014, 0.34, 6);
-  const flagGeo = new THREE.BoxGeometry(0.16, 0.09, 0.012);
-  flagGeo.translate(0.08, 0, 0);
-  geos.push(
-    padGeo,
-    padRimGeo,
-    bodyGeo,
-    beamHGeo,
-    beamVGeo,
-    roofGeo,
-    gableGeo,
-    dormerGeo,
-    chimneyGeo,
-    doorGeo,
-    winGeo,
-    porchGeo,
-    fencePostGeo,
-    fenceRailGeo,
-    poleGeo,
-    flagGeo,
-  );
-
-  const stoneMat = new THREE.MeshStandardMaterial({
-    color: 0xa69c8e,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.04,
-    roughness: 0.88,
-  });
-  const plasterMat = new THREE.MeshStandardMaterial({
-    color: 0xf4ead4,
-    bumpMap: textures.paintedGrain,
-    bumpScale: 0.02,
-    roughness: 0.86,
-  });
-  const timberMat = new THREE.MeshStandardMaterial({
-    color: 0x4b311d,
-    roughness: 0.84,
-  });
-  const roofMat = new THREE.MeshStandardMaterial({
-    color: colorHex,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.024,
-    roughness: 0.34,
-    metalness: 0.08,
-  });
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: darkHex,
-    roughness: 0.42,
-    metalness: 0.12,
-  });
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: 0xffc864,
-    emissive: 0xe68a1e,
-    emissiveIntensity: 0.65,
-    roughness: 0.4,
-  });
-  mats.push(stoneMat, plasterMat, timberMat, roofMat, trimMat, glowMat);
-
-  const pad = new THREE.Mesh(padGeo, stoneMat);
-  pad.position.y = 0.041;
-  pad.castShadow = true;
-  pad.receiveShadow = true;
-  const padRim = new THREE.Mesh(padRimGeo, stoneMat);
-  padRim.position.y = 0.075;
-
-  const body = new THREE.Mesh(bodyGeo, plasterMat);
-  body.position.set(0, 0.215, -0.02);
-  body.castShadow = true;
-  body.receiveShadow = true;
-
-  const beamH = new THREE.Mesh(beamHGeo, timberMat);
-  beamH.position.set(0, 0.23, -0.02);
-  group.add(pad, padRim, body, beamH);
-
-  // Cross-braced oak corner posts
-  for (const cx of [-0.18, 0.18]) {
-    for (const cz of [-0.175, 0.135]) {
-      const bv = new THREE.Mesh(beamVGeo, timberMat);
-      bv.position.set(cx, 0.215, cz);
-      bv.castShadow = true;
-      group.add(bv);
-    }
-  }
-
-  // Overhanging player-colored tiled pitched roof + gable ridge + dormer
-  const roof = new THREE.Mesh(roofGeo, roofMat);
-  roof.scale.set(1.22, 1.0, 1.08);
-  roof.position.set(0, 0.465, -0.02);
-  roof.castShadow = true;
-  roof.receiveShadow = true;
-
-  const gable = new THREE.Mesh(gableGeo, trimMat);
-  gable.position.set(0, 0.59, -0.02);
-  gable.castShadow = true;
-
-  const dormer = new THREE.Mesh(dormerGeo, roofMat);
-  dormer.position.set(0.02, 0.44, 0.09);
-  dormer.castShadow = true;
-
-  const chim = new THREE.Mesh(chimneyGeo, stoneMat);
-  chim.position.set(0.11, 0.49, -0.10);
-  chim.castShadow = true;
-
-  const door = new THREE.Mesh(doorGeo, glowMat);
-  door.position.set(0, 0.15, 0.14);
-  const winL = new THREE.Mesh(winGeo, glowMat);
-  winL.position.set(-0.105, 0.25, 0.14);
-  const winR = new THREE.Mesh(winGeo, glowMat);
-  winR.position.set(0.105, 0.25, 0.14);
-
-  // Adjacent timber porch + tiny village yard fence
-  const porch = new THREE.Mesh(porchGeo, timberMat);
-  porch.position.set(0, 0.092, 0.19);
-  porch.receiveShadow = true;
-
-  const fencePositions: Array<[number, number]> = [
-    [-0.22, 0.22],
-    [0.02, 0.26],
-    [0.22, 0.20],
-  ];
-  for (const [fx, fz] of fencePositions) {
-    const fp = new THREE.Mesh(fencePostGeo, timberMat);
-    fp.position.set(fx, 0.12, fz);
-    fp.castShadow = true;
-    group.add(fp);
-  }
-  const rail = new THREE.Mesh(fenceRailGeo, timberMat);
-  rail.position.set(0.12, 0.14, 0.23);
-  rail.rotation.y = 0.28;
-  group.add(rail);
-
-  // Tiny corner heraldic pennant
-  const pole = new THREE.Mesh(poleGeo, timberMat);
-  pole.position.set(-0.22, 0.25, 0.02);
-  const flag = new THREE.Mesh(flagGeo, roofMat);
-  flag.position.set(-0.22, 0.37, 0.02);
-  flag.castShadow = true;
-  flutterFlags.push({ mesh: flag, baseRotY: 0.3, phase: idxSeed * 1.13 });
-
-  group.add(roof, gable, dormer, chim, door, winL, winR, porch, pole, flag);
-  return group;
-}
-
-function createCityMesh(
-  pos: { x: number; z: number },
-  colorHex: string,
-  darkHex: string,
-  textures: TextureBundle,
-  geos: THREE.BufferGeometry[],
-  mats: THREE.Material[],
-  flutterFlags: FlutterFlagItem[],
-  idxSeed: number,
-): THREE.Group {
-  const custom = tryCloneCustomModel('city');
-  if (custom) {
-    custom.position.set(pos.x, HEX_TOP_Y + 0.02, pos.z);
-    return custom;
-  }
-
-  const group = new THREE.Group();
-  group.position.set(pos.x, HEX_TOP_Y + 0.02, pos.z);
-  group.rotation.y = -Math.PI * 0.14;
-
-  // Grand fortified medieval citadel (~1.7× taller and fuller than settlements)
-  const plinthGeo = new THREE.CylinderGeometry(0.46, 0.51, 0.10, 22);
-  const wallGeo = new THREE.BoxGeometry(0.64, 0.34, 0.50);
-  const merlonGeo = new THREE.BoxGeometry(0.085, 0.085, 0.085);
-  const gateGeo = new THREE.BoxGeometry(0.16, 0.20, 0.06);
-  const gateArchGeo = new THREE.BoxGeometry(0.22, 0.25, 0.04);
-  const hallGeo = new THREE.BoxGeometry(0.44, 0.30, 0.34);
-  const hallRoofGeo = new THREE.ConeGeometry(0.37, 0.28, 4);
-  hallRoofGeo.rotateY(Math.PI / 4);
-  const keepGeo = new THREE.CylinderGeometry(0.165, 0.19, 0.88, 8);
-  const keepCollarGeo = new THREE.CylinderGeometry(0.195, 0.185, 0.08, 8);
-  const spireGeo = new THREE.ConeGeometry(0.23, 0.38, 8);
-  const winGeo = new THREE.BoxGeometry(0.06, 0.095, 0.025);
-  const shieldGeo = new THREE.BoxGeometry(0.105, 0.125, 0.02);
-  const poleGeo = new THREE.CylinderGeometry(0.015, 0.018, 0.42, 6);
-  const bannerGeo = new THREE.BoxGeometry(0.28, 0.13, 0.014);
-  bannerGeo.translate(0.14, 0, 0);
-  geos.push(
-    plinthGeo,
-    wallGeo,
-    merlonGeo,
-    gateGeo,
-    gateArchGeo,
-    hallGeo,
-    hallRoofGeo,
-    keepGeo,
-    keepCollarGeo,
-    spireGeo,
-    winGeo,
-    shieldGeo,
-    poleGeo,
-    bannerGeo,
-  );
-
-  const ashlarMat = new THREE.MeshStandardMaterial({
-    color: 0xd0c6b5,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.05,
-    roughness: 0.85,
-  });
-  const darkStoneMat = new THREE.MeshStandardMaterial({
-    color: 0x8d8374,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.04,
-    roughness: 0.9,
-  });
-  const factionMat = new THREE.MeshStandardMaterial({
-    color: colorHex,
-    bumpMap: textures.paintedGrain,
-    bumpScale: 0.02,
-    roughness: 0.32,
-    metalness: 0.1,
-  });
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: darkHex,
-    roughness: 0.4,
-    metalness: 0.15,
-  });
-  const portcullisMat = new THREE.MeshStandardMaterial({
-    color: 0x3b2618,
-    roughness: 0.78,
-  });
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: 0xffcc6b,
-    emissive: 0xe68a1e,
-    emissiveIntensity: 0.65,
-    roughness: 0.38,
-  });
-  mats.push(ashlarMat, darkStoneMat, factionMat, trimMat, portcullisMat, glowMat);
-
-  const plinth = new THREE.Mesh(plinthGeo, darkStoneMat);
-  plinth.position.y = 0.05;
-  plinth.castShadow = true;
-  plinth.receiveShadow = true;
-
-  const walls = new THREE.Mesh(wallGeo, ashlarMat);
-  walls.position.set(0, 0.27, 0);
-  walls.castShadow = true;
-  walls.receiveShadow = true;
-  group.add(plinth, walls);
-
-  // Crenellated battlement merlons ringing the curtain walls
-  for (let mx = -0.25; mx <= 0.26; mx += 0.165) {
-    const mFront = new THREE.Mesh(merlonGeo, ashlarMat);
-    mFront.position.set(mx, 0.48, 0.22);
-    mFront.castShadow = true;
-    const mBack = new THREE.Mesh(merlonGeo, ashlarMat);
-    mBack.position.set(mx, 0.48, -0.22);
-    mBack.castShadow = true;
-    group.add(mFront, mBack);
-  }
-  for (const mz of [-0.14, 0.14]) {
-    const mL = new THREE.Mesh(merlonGeo, ashlarMat);
-    mL.position.set(-0.29, 0.48, mz);
-    const mR = new THREE.Mesh(merlonGeo, ashlarMat);
-    mR.position.set(0.29, 0.48, mz);
-    group.add(mL, mR);
-  }
-
-  // Recessed arched timber portcullis gatehouse
-  const gateArch = new THREE.Mesh(gateArchGeo, darkStoneMat);
-  gateArch.position.set(-0.08, 0.225, 0.255);
-  const gate = new THREE.Mesh(gateGeo, portcullisMat);
-  gate.position.set(-0.08, 0.20, 0.268);
-
-  // Mounted heraldic faction shields on the stone curtain wall
-  const sL = new THREE.Mesh(shieldGeo, factionMat);
-  sL.position.set(-0.25, 0.30, 0.262);
-  const sR = new THREE.Mesh(shieldGeo, factionMat);
-  sR.position.set(0.11, 0.30, 0.262);
-
-  // Central vaulted guildhall with prominent player-colored roof
-  const hall = new THREE.Mesh(hallGeo, ashlarMat);
-  hall.position.set(-0.09, 0.56, -0.02);
-  hall.castShadow = true;
-  hall.receiveShadow = true;
-
-  const hallRoof = new THREE.Mesh(hallRoofGeo, factionMat);
-  hallRoof.scale.set(1.22, 1.0, 0.96);
-  hallRoof.position.set(-0.09, 0.83, -0.02);
-  hallRoof.castShadow = true;
-  hallRoof.receiveShadow = true;
-
-  // Asymmetric tall octagonal stone keep tower with conical player-colored spire
-  const keep = new THREE.Mesh(keepGeo, ashlarMat);
-  keep.position.set(0.21, 0.54, -0.06);
-  keep.castShadow = true;
-  keep.receiveShadow = true;
-
-  const collar = new THREE.Mesh(keepCollarGeo, darkStoneMat);
-  collar.position.set(0.21, 0.97, -0.06);
-  collar.castShadow = true;
-
-  const spire = new THREE.Mesh(spireGeo, factionMat);
-  spire.position.set(0.21, 1.19, -0.06);
-  spire.castShadow = true;
-  spire.receiveShadow = true;
-
-  const keepWin = new THREE.Mesh(winGeo, glowMat);
-  keepWin.position.set(0.21, 0.72, 0.125);
-  const hallWin = new THREE.Mesh(winGeo, glowMat);
-  hallWin.position.set(-0.18, 0.56, 0.16);
-
-  // Fluttering cloth faction banner atop the keep spire
-  const pole = new THREE.Mesh(poleGeo, trimMat);
-  pole.position.set(0.21, 1.48, -0.06);
-  const banner = new THREE.Mesh(bannerGeo, factionMat);
-  banner.position.set(0.21, 1.62, -0.06);
-  banner.castShadow = true;
-  flutterFlags.push({ mesh: banner, baseRotY: 0.25, phase: idxSeed * 1.71 });
-
-  group.add(gateArch, gate, sL, sR, hall, hallRoof, keep, collar, spire, keepWin, hallWin, pole, banner);
-  return group;
-}
-
 export function buildGameplayLayer(
   board: BoardState,
   players: Player[],
   highlights: GameplayHighlightSpec | null,
-  textures: TextureBundle,
-  options?: {
-    longestRoadHolderId?: string | null;
-    newlyBuiltKeys?: Set<string>;
-  },
+  pieces: PieceKit,
+  options?: { longestRoadHolderId?: string | null; newlyBuiltKeys?: Set<string> },
 ): GameplayLayerHandle {
   const root = new THREE.Group();
   root.name = 'hexhaven_gameplay_pieces';
@@ -1306,25 +751,18 @@ export function buildGameplayLayer(
   const pulseMaterials: Array<{ mat: THREE.MeshStandardMaterial; baseOpacity: number }> = [];
   const longestRoadMats: THREE.MeshStandardMaterial[] = [];
   const dropIns: DropInAnimItem[] = [];
-  const flutterFlags: FlutterFlagItem[] = [];
   let coachMarkerLabelPos: { rank: 1 | 2 | 3; world: THREE.Vector3 } | null = null;
-
   const playerById = new Map(players.map((p) => [p.id, p]));
   const vertexById = new Map(board.vertices.map((v) => [v.id, v]));
-
-  const longestRoadEdgeIds = options?.longestRoadHolderId
-    ? computeLongestRoadEdges(board, options.longestRoadHolderId)
-    : new Set<string>();
-  const newlyBuilt = options?.newlyBuiltKeys ?? new Set<string>();
-
-  const attachDropIn = (group: THREE.Group, key: string) => {
-    if (!newlyBuilt.has(key)) return;
-    const baseY = group.position.y;
-    group.position.y = baseY + 1.25;
-    dropIns.push({ group, baseY, timer: 0, duration: 0.36 });
+  const longest = options?.longestRoadHolderId ? computeLongestRoadEdges(board, options.longestRoadHolderId) : new Set<string>();
+  const fresh = options?.newlyBuiltKeys ?? new Set<string>();
+  const settle = (group: THREE.Group, key: string) => {
+    root.add(group);
+    if (fresh.has(key)) dropIns.push({ group, baseY: group.position.y, timer: 0, duration: 0.85 });
   };
 
-  // Placed raised cobblestone-and-timber medieval trade roads
+  let goldGeo: THREE.BufferGeometry | null = null;
+  let goldMat: THREE.MeshStandardMaterial | null = null;
   for (const edge of board.edges) {
     if (!edge.hasRoad || !edge.ownerId) continue;
     const owner = playerById.get(edge.ownerId);
@@ -1332,57 +770,38 @@ export function buildGameplayLayer(
     const v2 = vertexById.get(edge.v2);
     if (!owner || !v1 || !v2) continue;
     const meta = PLAYER_COLOR_META[owner.color];
-    const roadMesh = createRoadMesh(
-      boardToWorldXZ(v1.position.x, v1.position.y),
-      boardToWorldXZ(v2.position.x, v2.position.y),
-      meta.hex,
-      meta.darkHex,
-      longestRoadEdgeIds.has(edge.id),
-      textures,
-      geos,
-      mats,
-      longestRoadMats,
-    );
-    root.add(roadMesh);
-    attachDropIn(roadMesh, `road:${edge.id}`);
+    const a = boardToWorldXZ(v1.position.x, v1.position.y);
+    const b = boardToWorldXZ(v2.position.x, v2.position.y);
+    const len = Math.hypot(b.x - a.x, b.z - a.z) * 0.72;
+    const g = pieces.road(meta.hex, meta.darkHex, len);
+    g.position.set((a.x + b.x) / 2, HEX_TOP_Y, (a.z + b.z) / 2);
+    g.rotation.y = -Math.atan2(b.z - a.z, b.x - a.x);
+    if (longest.has(edge.id)) {
+      if (!goldGeo || !goldMat) {
+        goldGeo = new THREE.BoxGeometry(len * 0.94, 0.012, 0.03);
+        goldMat = new THREE.MeshStandardMaterial({ color: 0xffd25e, emissive: 0xe8920e, emissiveIntensity: 0.6, roughness: 0.26, metalness: 0.85 });
+        geos.push(goldGeo);
+        mats.push(goldMat);
+        longestRoadMats.push(goldMat);
+      }
+      const inlay = new THREE.Mesh(goldGeo, goldMat);
+      inlay.position.y = 0.072;
+      inlay.raycast = () => {};
+      g.add(inlay);
+    }
+    settle(g, `road:${edge.id}`);
   }
 
-  // Placed medieval homestead settlements & fortified stone citadels
-  let pieceIdx = 0;
   for (const v of board.vertices) {
     if (v.building === 'none' || !v.ownerId) continue;
     const owner = playerById.get(v.ownerId);
     if (!owner) continue;
     const meta = PLAYER_COLOR_META[owner.color];
     const xz = boardToWorldXZ(v.position.x, v.position.y);
-    pieceIdx += 1;
-    if (v.building === 'settlement') {
-      const mesh = createSettlementMesh(
-        xz,
-        meta.hex,
-        meta.darkHex,
-        textures,
-        geos,
-        mats,
-        flutterFlags,
-        pieceIdx,
-      );
-      root.add(mesh);
-      attachDropIn(mesh, `settle:${v.id}`);
-    } else if (v.building === 'city') {
-      const mesh = createCityMesh(
-        xz,
-        meta.hex,
-        meta.darkHex,
-        textures,
-        geos,
-        mats,
-        flutterFlags,
-        pieceIdx,
-      );
-      root.add(mesh);
-      attachDropIn(mesh, `city:${v.id}`);
-    }
+    const isCity = v.building === 'city';
+    const g = isCity ? pieces.city(meta.hex, meta.darkHex) : pieces.settlement(meta.hex, meta.darkHex);
+    g.position.set(xz.x, HEX_TOP_Y + 0.004, xz.z);
+    settle(g, `${isCity ? 'city' : 'settle'}:${v.id}`);
   }
 
   // Warm golden translucent legal build targets
@@ -1394,9 +813,9 @@ export function buildGameplayLayer(
     });
     mats.push(hitMat);
 
-    const legalRingGeo = new THREE.TorusGeometry(0.32, 0.055, 10, 26);
+    const legalRingGeo = new THREE.TorusGeometry(0.27, 0.034, 10, 36);
     legalRingGeo.rotateX(-Math.PI / 2);
-    const cityRingGeo = new THREE.TorusGeometry(0.46, 0.06, 10, 26);
+    const cityRingGeo = new THREE.TorusGeometry(0.52, 0.038, 10, 40);
     cityRingGeo.rotateX(-Math.PI / 2);
     const vHitGeo = new THREE.SphereGeometry(0.42, 10, 8);
     geos.push(legalRingGeo, cityRingGeo, vHitGeo);
@@ -1426,7 +845,7 @@ export function buildGameplayLayer(
       if (!v) continue;
       const xz = boardToWorldXZ(v.position.x, v.position.y);
       const ring = new THREE.Mesh(legalRingGeo, settleMat);
-      ring.position.set(xz.x, HEX_TOP_Y + 0.09, xz.z);
+      ring.position.set(xz.x, HEX_TOP_Y + 0.05, xz.z);
       root.add(ring);
 
       const hit = new THREE.Mesh(vHitGeo, hitMat);
@@ -1476,12 +895,12 @@ export function buildGameplayLayer(
         const len = Math.max(0.45, Math.hypot(dx, dz) * 0.72);
         const angle = Math.atan2(dz, dx);
 
-        const barGeo = new THREE.BoxGeometry(len, 0.08, 0.22);
+        const barGeo = new THREE.BoxGeometry(len, 0.05, 0.16);
         const hitGeo = new THREE.BoxGeometry(len + 0.12, 0.34, 0.38);
         geos.push(barGeo, hitGeo);
 
         const bar = new THREE.Mesh(barGeo, edgeMat);
-        bar.position.set((p1.x + p2.x) / 2, HEX_TOP_Y + 0.085, (p1.z + p2.z) / 2);
+        bar.position.set((p1.x + p2.x) / 2, HEX_TOP_Y + 0.05, (p1.z + p2.z) / 2);
         bar.rotation.y = -angle;
         root.add(bar);
 
@@ -1571,9 +990,9 @@ export function buildGameplayLayer(
     pulseMaterials,
     longestRoadMats,
     dropIns,
-    flutterFlags,
     coachMarkerLabelPos,
     dispose: () => {
+      // piece geometry belongs to PieceKit; only targets and markers are owned here
       for (const g of geos) g.dispose();
       for (const m of mats) m.dispose();
     },

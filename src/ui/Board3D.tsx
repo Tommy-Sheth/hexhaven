@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Anchor, ShieldAlert } from 'lucide-react';
 import type { BoardState, Hex, Player, Port, Vertex } from '../types';
 import { RESOURCE_META, ResourceSwatchIcon } from '../components/ResourceIcons';
@@ -15,19 +14,35 @@ import {
 import {
   buildGameplayLayer,
   buildTokensPortsAndRobber,
-  ROBBER_LEDGE_OFFSET_Z,
+  createPieceKit,
+  robberSpot,
   type GameplayHighlightSpec,
   type GameplayLayerHandle,
+  type PieceKit,
   type TokensPortsRobberHandle,
 } from './three/pieceBuilder';
-import { createTextureBundle, type TextureBundle } from './three/textures';
+import { windTime } from './three/materials';
+import { loadArtKit, type ArtKit } from './three/modelRegistry';
+import { createPropKit, type PropKit } from './three/props';
+import { createLetteringKit, type LetteringKit } from './three/textures';
 import {
   createMediterraneanOcean,
-  createSunsetSkyDome,
+  createSkyDome,
   KEY_LIGHT_DIRECTION,
+  skySunAzimuth,
   type OceanHandle,
   type SkyDomeHandle,
 } from './three/waterShader';
+
+/** Everything the scene builders need, ready only once the local art has been decoded. */
+interface SceneKit {
+  art: ArtKit;
+  props: PropKit;
+  pieces: PieceKit;
+  lettering: LetteringKit;
+}
+
+export type GraphicsQuality = 'auto' | 'high' | 'low';
 
 export type CameraPreset = 'isometric' | 'topdown' | 'reset';
 
@@ -53,6 +68,7 @@ interface Board3DProps {
   onPortHover: () => void;
   gameOverlay?: Board3DGameOverlay | null;
   lastRollEvent?: { seq: number; value: number } | null;
+  quality?: GraphicsQuality;
 }
 
 interface ProjectedTooltip {
@@ -68,12 +84,6 @@ interface DebugLabelItem {
 }
 
 // Pre-allocated math helpers (zero GC inside animation loop)
-const _mat4 = new THREE.Matrix4();
-const _deltaMat = new THREE.Matrix4();
-const _pos = new THREE.Vector3();
-const _quat = new THREE.Quaternion();
-const _scale = new THREE.Vector3();
-const _euler = new THREE.Euler();
 const _proj = new THREE.Vector3();
 const _camGoalPos = new THREE.Vector3();
 const _camGoalTarget = new THREE.Vector3(0, 0.35, 0);
@@ -112,6 +122,7 @@ export function Board3D({
   onPortHover,
   gameOverlay = null,
   lastRollEvent = null,
+  quality = 'auto',
 }: Board3DProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
@@ -120,6 +131,8 @@ export function Board3D({
   const [hoveredPortId, setHoveredPortId] = useState<string | null>(null);
   const [tooltipPos, setTooltipPos] = useState<ProjectedTooltip>({ x: 0, y: 0 });
   const [debugLabels, setDebugLabels] = useState<DebugLabelItem[]>([]);
+  const [artReady, setArtReady] = useState(false);
+  const [artProgress, setArtProgress] = useState(0);
   const [coachTag, setCoachTag] = useState<{ rank: 1 | 2 | 3; x: number; y: number } | null>(null);
 
   // Mutable refs so animation loop & raycaster never tear down WebGL canvas
@@ -141,7 +154,7 @@ export function Board3D({
   const terrainRef = useRef<TerrainDioramaHandle | null>(null);
   const tokensRef = useRef<TokensPortsRobberHandle | null>(null);
   const gameplayRef = useRef<GameplayLayerHandle | null>(null);
-  const texturesRef = useRef<TextureBundle | null>(null);
+  const kitRef = useRef<SceneKit | null>(null);
   const oceanRef = useRef<OceanHandle | null>(null);
   const skyRef = useRef<SkyDomeHandle | null>(null);
   const sunLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -177,15 +190,23 @@ export function Board3D({
 
   const lastRollSeqRef = useRef<number>(-1);
 
-  // Steeper ~50° isometric framing wide enough to showcase 2.4× offshore harbor caravels cleanly
+  // Default framing: about 50 degrees down, fitted so island, harbours and sails stay inside the view
   const applyCameraPreset = (preset: CameraPreset) => {
-    const radius = terrainRef.current?.radiusWorld ?? 12.2;
-    _camGoalTarget.set(0, 0.35, 0);
-    if (preset === 'topdown') {
-      _camGoalPos.set(0, radius * 2.28, radius * 0.08);
-    } else {
-      _camGoalPos.set(radius * 0.14, radius * 1.64, radius * 1.32);
-    }
+    const radius = (terrainRef.current?.radiusWorld ?? 12.2) + 2.1;
+    const cam = cameraRef.current;
+    const aspect = cam?.aspect ?? 1.6;
+    const half = Math.tan(THREE.MathUtils.degToRad((cam?.fov ?? 35) / 2));
+    const top = preset === 'topdown';
+    // vertical extent shrinks with the viewing angle; horizontal extent limits narrow windows
+    const dist = Math.max((radius * (top ? 1.0 : 0.845)) / half, (radius * 0.99) / (half * aspect));
+    _camGoalTarget.set(0, 0.3, top ? 0 : radius * 0.035);
+    const el = THREE.MathUtils.degToRad(top ? 87.5 : 51);
+    const az = top ? 0 : 0.1;
+    _camGoalPos.set(
+      _camGoalTarget.x + Math.sin(az) * Math.cos(el) * dist,
+      _camGoalTarget.y + Math.sin(el) * dist,
+      _camGoalTarget.z + Math.cos(az) * Math.cos(el) * dist,
+    );
     camTransitionRef.current = true;
   };
 
@@ -207,7 +228,7 @@ export function Board3D({
 
   const rebuildIsland = (
     scene: THREE.Scene,
-    textures: TextureBundle,
+    kit: SceneKit,
     nextBoard: BoardState,
     ocean: OceanHandle,
   ) => {
@@ -221,8 +242,8 @@ export function Board3D({
       tokensRef.current.dispose();
       tokensRef.current = null;
     }
-    const terrain = buildTerrainDiorama(nextBoard, textures);
-    const tokens = buildTokensPortsAndRobber(nextBoard, textures);
+    const terrain = buildTerrainDiorama(nextBoard, kit.art, kit.props);
+    const tokens = buildTokensPortsAndRobber(nextBoard, kit.art, kit.props, kit.pieces, kit.lettering);
     scene.add(terrain.root);
     scene.add(tokens.root);
     terrainRef.current = terrain;
@@ -231,14 +252,14 @@ export function Board3D({
     // Safeguard 1: Update fixed-size 30-hex ocean seafoam perimeter array
     ocean.setIslandHexes(terrain.hexCentersXZ, nextBoard.stats.hexSize * BOARD_SCALE);
 
-    // Tighten directional sun shadow frustum dynamically to fit 4P/6P island & 2.4× offshore caravels
+    // Shadow frustum hugs the island plus its harbours on both map sizes
     if (sunLightRef.current) {
-      const bound = Math.max(16.5, terrain.radiusWorld + 5.0);
+      const bound = terrain.radiusWorld + 2.4;
       const cam = sunLightRef.current.shadow.camera;
       cam.left = -bound;
       cam.right = bound;
-      cam.top = bound;
-      cam.bottom = -bound;
+      cam.top = bound * 0.86;
+      cam.bottom = -bound * 0.86;
       cam.updateProjectionMatrix();
     }
 
@@ -253,13 +274,13 @@ export function Board3D({
   // Rebuild 3D island only when mode or seed changes; animate Robber cleanly on robberHexId updates
   useEffect(() => {
     const scene = sceneRef.current;
-    const textures = texturesRef.current;
+    const kit = kitRef.current;
     const ocean = oceanRef.current;
-    if (!scene || !textures || !ocean || !board) return;
+    if (!artReady || !scene || !kit || !ocean || !board) return;
 
     const boardKey = `${board.mode}::${board.seed}`;
     if (prevBoardKeyRef.current !== boardKey) {
-      rebuildIsland(scene, textures, board, ocean);
+      rebuildIsland(scene, kit, board, ocean);
       setHoveredVertexId(null);
       setHoveredPortId(null);
       hoveredVertexRef.current = null;
@@ -277,20 +298,13 @@ export function Board3D({
       if (targetHex) {
         terrain.setBlockedHex(targetHex.id);
 
-        const xz = boardToWorldXZ(targetHex.center.x, targetHex.center.y);
-        const numbered = targetHex.numberToken !== null;
         tokens.robber.startPos.copy(tokens.robber.currentPos);
-        tokens.robber.targetPos.set(
-          xz.x,
-          HEX_TOP_Y + 0.02,
-          numbered ? xz.z + ROBBER_LEDGE_OFFSET_Z : xz.z,
-        );
+        tokens.robber.targetPos.copy(robberSpot(targetHex));
         const dist = tokens.robber.startPos.distanceTo(tokens.robber.targetPos);
         tokens.robber.hopDuration = Math.min(0.6, Math.max(0.38, dist * 0.08));
         tokens.robber.hopPeak = Math.min(2.6, Math.max(1.2, dist * 0.25));
         tokens.robber.hopProgress = animationsRef.current ? 0 : 1;
         tokens.robber.currentHexId = targetHex.id;
-        tokens.robber.isOnNumberedHex = numbered;
         if (!animationsRef.current) {
           tokens.robber.currentPos.copy(tokens.robber.targetPos);
           tokens.robber.root.position.copy(tokens.robber.targetPos);
@@ -300,13 +314,13 @@ export function Board3D({
         }
       }
     }
-  }, [board]);
+  }, [board, artReady]);
 
   // Rebuild gameplay pieces & legal target overlays whenever overlay state updates
   useEffect(() => {
     const scene = sceneRef.current;
-    const textures = texturesRef.current;
-    if (!scene || !textures) return;
+    const kit = kitRef.current;
+    if (!artReady || !scene || !kit) return;
     if (gameplayRef.current) {
       scene.remove(gameplayRef.current.root);
       gameplayRef.current.dispose();
@@ -361,7 +375,7 @@ export function Board3D({
       board,
       gameOverlay.players,
       gameOverlay.highlights,
-      textures,
+      kit.pieces,
       {
         longestRoadHolderId: longestRoadHolderRef.current,
         newlyBuiltKeys,
@@ -373,7 +387,7 @@ export function Board3D({
       lastCoachTagRef.current = '';
       setCoachTag(null);
     }
-  }, [board, gameOverlay]);
+  }, [board, gameOverlay, artReady]);
 
   useEffect(() => {
     if (!showDebug) setDebugLabels([]);
@@ -384,19 +398,21 @@ export function Board3D({
     const mount = mountRef.current;
     if (!mount) return;
 
-    const isSoftwareGl = detectSoftwareGl();
+    const isSoftwareGl = quality === 'low' || (quality === 'auto' && detectSoftwareGl());
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.0;
+    renderer.toneMappingExposure = 1.06;
     renderer.setPixelRatio(
       isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
     );
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // three r182+ folds the old "soft" type into PCFShadowMap (hardware filtered, soft by default)
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.shadowMap.autoUpdate = false;
     renderer.setSize(mount.clientWidth || 800, mount.clientHeight || 600);
     mount.appendChild(renderer.domElement);
 
@@ -404,17 +420,11 @@ export function Board3D({
     scene.background = new THREE.Color(0x5faed1);
     sceneRef.current = scene;
 
-    // Subtle procedural studio reflections (ore glints, brass rim, satin painted wood)
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envTarget.texture;
-    pmremGenerator.dispose();
-
     const camera = new THREE.PerspectiveCamera(
-      39,
+      35,
       (mount.clientWidth || 800) / Math.max(1, mount.clientHeight || 600),
-      0.5,
-      340,
+      1,
+      420,
     );
     camera.position.set(1.7, 18.0, 14.2);
     cameraRef.current = camera;
@@ -423,72 +433,78 @@ export function Board3D({
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
-    controls.minDistance = 8.5;
-    controls.maxDistance = 44;
+    controls.minDistance = 7;
+    controls.maxDistance = 62;
     controls.minPolarAngle = 0.12;
-    controls.maxPolarAngle = Math.PI * 0.44;
+    controls.maxPolarAngle = Math.PI * 0.45;
     controls.target.set(0, 0.35, 0);
     controls.update();
     controlsRef.current = controls;
 
+    (window as unknown as { __hxView?: (az: number, el: number, dist: number, tx?: number, tz?: number) => void }).__hxView = (az, el, dist, tx = 0, tz = 0) => {
+      camTransitionRef.current = false;
+      controls.target.set(tx, 0.3, tz);
+      camera.position.set(tx + Math.sin(az) * Math.cos(el) * dist, 0.3 + Math.sin(el) * dist, tz + Math.cos(az) * Math.cos(el) * dist);
+    };
     const handleControlsStart = () => {
       camTransitionRef.current = false;
     };
     controls.addEventListener('start', handleControlsStart);
 
-    // Unified Late-Afternoon Amber Sunlight Rig (deep sculpted relief, zero orange haze washout)
-    // 1. Crisp azure sky / deep Aegean bounce fill so shadows stay rich & legible
-    const hemiLight = new THREE.HemisphereLight(0xcfe9ff, 0x2f687a, 0.88);
-    scene.add(hemiLight);
-
-    // 2. Single low warm-amber directional sun (~32° elevation, west-southwest)
-    const sunLight = new THREE.DirectionalLight(0xffdfb0, 2.75);
-    sunLight.position.copy(KEY_LIGHT_DIRECTION).multiplyScalar(38);
+    // One warm sun casts every shadow; the photographed sky supplies all fill light.
+    const sunLight = new THREE.DirectionalLight(0xffe2b8, 3.35);
+    sunLight.position.copy(KEY_LIGHT_DIRECTION).multiplyScalar(42);
     sunLight.castShadow = !isSoftwareGl;
-    sunLight.shadow.mapSize.width = 2048;
-    sunLight.shadow.mapSize.height = 2048;
-    sunLight.shadow.camera.near = 6;
-    sunLight.shadow.camera.far = 90;
-    const d = 18;
-    sunLight.shadow.camera.left = -d;
-    sunLight.shadow.camera.right = d;
-    sunLight.shadow.camera.top = d;
-    sunLight.shadow.camera.bottom = -d;
-    sunLight.shadow.bias = -0.0005;
-    sunLight.shadow.normalBias = 0.02;
+    sunLight.shadow.mapSize.set(4096, 4096);
+    sunLight.shadow.camera.near = 8;
+    sunLight.shadow.camera.far = 80;
+    sunLight.shadow.bias = -0.0004;
+    sunLight.shadow.normalBias = 0.018;
+    sunLight.shadow.radius = 2.2;
     scene.add(sunLight);
     sunLightRef.current = sunLight;
+    const bounce = new THREE.HemisphereLight(0xbfdcf5, 0x8a7a58, 0.42);
+    scene.add(bounce);
 
-    // 3. Soft front-quarter fill so south/east walls & player pieces read cleanly
-    const frontFill = new THREE.DirectionalLight(0xeef4ff, 0.36);
-    frontFill.position.set(18, 16, 16);
-    scene.add(frontFill);
-
-    // 4. Cool sky rim light separating alpine peaks, citadel spires & billowing ship sails
-    const coolRim = new THREE.DirectionalLight(0xaad6ff, 0.56);
-    coolRim.position.set(18, 14, -22);
-    scene.add(coolRim);
-
-    // Procedural PBR textures
-    const maxAniso = renderer.capabilities.getMaxAnisotropy();
-    const textures = createTextureBundle(maxAniso);
-    texturesRef.current = textures;
-
-    // Open Mediterranean sunset sky dome with glowing low setting sun
-    const sky = createSunsetSkyDome();
-    scene.add(sky.mesh);
-    skyRef.current = sky;
-
-    // Expansive open Mediterranean ocean with dynamic 30-hex seafoam shader (Safeguard 1)
     const ocean = createMediterraneanOcean();
     scene.add(ocean.mesh);
     oceanRef.current = ocean;
 
-    // Build initial board if already loaded
-    if (boardRef.current) {
-      rebuildIsland(scene, textures, boardRef.current, ocean);
-      applyCameraPreset('isometric');
-    }
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    let cancelled = false;
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    void (async () => {
+      // lettering is painted to canvas, so the display face has to be ready first
+      const fonts = document.fonts?.load('800 64px "Fraunces Variable"', '0123456789:?').catch(() => []);
+      const [art] = await Promise.all([
+        loadArtKit(maxAniso, (done, total) => {
+          if (!cancelled) setArtProgress(Math.round((done / Math.max(1, total)) * 100));
+        }),
+        fonts,
+      ]);
+      if (cancelled) {
+        art.dispose();
+        return;
+      }
+      let turn = 0;
+      if (art.sky) {
+        // rotate the photographed sky so its sun stands where our sun stands
+        turn = skySunAzimuth(art.sky) + Math.PI - Math.atan2(KEY_LIGHT_DIRECTION.z, KEY_LIGHT_DIRECTION.x);
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        envTarget = pmrem.fromEquirectangular(art.sky);
+        pmrem.dispose();
+        scene.environment = envTarget.texture;
+        scene.environmentRotation.set(0, turn, 0);
+        scene.environmentIntensity = 0.62;
+      } else bounce.intensity = 1.5;
+      const sky = createSkyDome(art.sky, turn);
+      scene.add(sky.mesh);
+      skyRef.current = sky;
+      const props = createPropKit(art);
+      kitRef.current = { art, props, pieces: createPieceKit(art, props), lettering: createLetteringKit(maxAniso) };
+      (window as unknown as { __hxReady?: boolean }).__hxReady = true; // for screenshot automation
+      setArtReady(true); // the board and gameplay effects build the island from here
+    })();
 
     // Raycasting strictly isolated to dedicated invisible hit targets (Safeguard 3)
     const raycaster = new THREE.Raycaster();
@@ -679,15 +695,13 @@ export function Board3D({
     });
     ro.observe(mount);
 
-    // Pre-compile shaders on hardware WebGL for smooth first frame
-    if (!isSoftwareGl) {
-      renderer.compile(scene, camera);
-    }
-
     let frameId = 0;
     let disposed = false;
     let elapsed = 0;
     let lastTime = performance.now();
+    let frameNo = 0;
+    let slowFrames = 0;
+    let pixelRatio = renderer.getPixelRatio();
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -723,7 +737,7 @@ export function Board3D({
       if (animOn) {
         elapsed += dt;
         ocean.uniforms.uTime.value = elapsed;
-        sky.uniforms.uTime.value = elapsed;
+        windTime.value = elapsed;
       }
 
       if (camTransitionRef.current) {
@@ -753,49 +767,14 @@ export function Board3D({
           entry.group.scale.set(pop, pop, pop);
         }
 
+        tokens.faceCamera(camera.position.x - controls.target.x, camera.position.z - controls.target.z, dt);
+
         if (animOn) {
-          // Grounded physical sway on multi-tiered pine/spruce canopies & oasis palms ONLY
-          for (const sg of terrain.swayGroups) {
-            const count = sg.mesh.count;
-            for (let i = 0; i < count; i++) {
-              _mat4.fromArray(sg.baseMatrices, i * 16);
-              const phase = sg.phases[i];
-
-              if (sg.kind === 'pine') {
-                _euler.set(
-                  Math.sin(elapsed * 1.45 + phase) * 0.036,
-                  0,
-                  Math.cos(elapsed * 1.2 + phase) * 0.04,
-                );
-              } else {
-                _euler.set(
-                  Math.sin(elapsed * 1.5 + phase) * 0.075,
-                  0,
-                  Math.cos(elapsed * 1.3 + phase) * 0.075,
-                );
-              }
-              _quat.setFromEuler(_euler);
-              _pos.set(0, 0, 0);
-              _scale.set(1, 1, 1);
-              _deltaMat.compose(_pos, _quat, _scale);
-              _mat4.multiply(_deltaMat);
-
-              sg.mesh.setMatrixAt(i, _mat4);
-            }
-            sg.mesh.instanceMatrix.needsUpdate = true;
-          }
-
-          // Smoothly bobbing 2.4× harbor caravels & subtle billowing sail breeze
-          for (const b of tokens.boats) {
-            b.group.position.y = b.baseY + Math.sin(elapsed * 1.65 + b.phase) * 0.048;
-            b.group.rotation.z = Math.sin(elapsed * 1.25 + b.phase) * 0.042;
-            b.group.rotation.x = Math.cos(elapsed * 1.05 + b.phase) * 0.028;
-            const sailScaleZ = 1 + Math.sin(elapsed * 2.1 + b.phase) * 0.08;
-            b.sailPivot.scale.set(1, 1, sailScaleZ);
-          }
+          // foliage, crops and banners sway in their vertex shaders; only whole objects move here
+          tokens.updateBoats(elapsed);
 
           for (const wm of terrain.windmills) {
-            wm.blades.rotation.z = -(elapsed * 1.18 + wm.phase);
+            wm.blades.rotation.z = -(elapsed * (0.9 + 0.15 * Math.sin(elapsed * 0.4 + wm.phase)) + wm.phase);
           }
 
           if (gameplayRef.current) {
@@ -809,60 +788,63 @@ export function Board3D({
             for (const mat of gp.longestRoadMats) {
               mat.emissiveIntensity = lrShimmer;
             }
-            for (const ff of gp.flutterFlags) {
-              ff.mesh.rotation.y = ff.baseRotY + Math.sin(elapsed * 4.2 + ff.phase) * 0.26;
-            }
           }
         }
 
-        // Clean grounded piece drop-in bounce (zero dust sprites)
+        // New pieces fall, squash on contact, then ring down like a damped spring
         if (gameplayRef.current && gameplayRef.current.dropIns.length > 0) {
           for (const d of gameplayRef.current.dropIns) {
             if (!animOn || d.timer >= d.duration) {
               d.timer = d.duration;
               d.group.position.y = d.baseY;
+              d.group.scale.set(1, 1, 1);
               continue;
             }
             d.timer = Math.min(d.duration, d.timer + dt);
-            const t = d.timer / d.duration;
-            let offsetY = 0;
-            if (t < 0.55) {
-              const u = t / 0.55;
-              offsetY = 1.25 * (1 - u * u);
+            const fall = 0.24;
+            if (d.timer < fall) {
+              const u = d.timer / fall;
+              d.group.position.y = d.baseY + 1.6 * (1 - u * u);
+              d.group.scale.set(0.96, 1.06, 0.96);
             } else {
-              const u = (t - 0.55) / 0.45;
-              offsetY = Math.sin(u * Math.PI) * 0.18 * (1 - u * 0.35);
+              const u = d.timer - fall;
+              const ring = Math.exp(-u * 8) * Math.cos(u * 30);
+              d.group.position.y = d.baseY;
+              d.group.scale.set(1 + ring * 0.13, 1 - ring * 0.2, 1 + ring * 0.13);
             }
-            d.group.position.y = d.baseY + offsetY;
           }
         }
 
-        // Robber idle hover / aura + parabolic hop transition (zero floating shadow sprites)
+        // Robber: one parabolic leap, heavy landing, then stands still (breathing only)
         const rob = tokens.robber;
         if (rob.hopProgress < 1) {
           rob.hopProgress = Math.min(1, rob.hopProgress + dt / rob.hopDuration);
           const p = rob.hopProgress;
-          const ease = 1 - Math.pow(1 - p, 3);
-          rob.currentPos.lerpVectors(rob.startPos, rob.targetPos, ease);
+          rob.currentPos.lerpVectors(rob.startPos, rob.targetPos, p * p * (3 - 2 * p));
           const lift = 4 * rob.hopPeak * p * (1 - p);
-          rob.root.position.set(rob.currentPos.x, rob.currentPos.y, rob.currentPos.z);
+          rob.root.position.copy(rob.currentPos);
           rob.pawnBody.position.y = lift;
-          const shScale = Math.max(0.42, 1 - lift / 3.4);
-          rob.shadow.scale.set(shScale, shScale, 1);
-          rob.aura.visible = false;
-
-          if (rob.hopProgress >= 1 && pendingRobberImpactRef.current) {
-            terrain.triggerRobberImpact(pendingRobberImpactRef.current, animOn);
-            pendingRobberImpactRef.current = null;
+          rob.pawnBody.rotation.x = Math.sin(p * Math.PI) * 0.22;
+          rob.pawnBody.scale.set(1, 1, 1);
+          const sh = 0.72 * Math.max(0.4, 1 - lift / 3.4);
+          rob.shadow.scale.set(sh, 1, sh);
+          if (rob.hopProgress >= 1) {
+            rob.landing = 0;
+            if (pendingRobberImpactRef.current) {
+              terrain.triggerRobberImpact(pendingRobberImpactRef.current, animOn);
+              pendingRobberImpactRef.current = null;
+            }
           }
         } else {
           rob.root.position.copy(rob.targetPos);
           rob.currentPos.copy(rob.targetPos);
-          rob.pawnBody.position.y = animOn ? Math.abs(Math.sin(elapsed * 2.1)) * 0.042 : 0;
-          rob.shadow.scale.set(1, 1, 1);
-          rob.aura.visible = true;
-          const auraScale = animOn ? 0.94 + Math.sin(elapsed * 2.2) * 0.08 : 1;
-          rob.aura.scale.set(auraScale, auraScale, 1);
+          rob.pawnBody.rotation.x = 0;
+          rob.pawnBody.position.y = 0;
+          rob.shadow.scale.set(0.72, 1, 0.72);
+          rob.landing = Math.min(1, rob.landing + dt / 0.5);
+          const squash = animOn ? Math.exp(-rob.landing * 5) * Math.cos(rob.landing * 14) * (1 - rob.landing) * 0.24 : 0;
+          const breath = animOn ? Math.sin(elapsed * 1.7) * 0.008 : 0;
+          rob.pawnBody.scale.set(1 + squash * 0.6, 1 - squash + breath, 1 + squash * 0.6);
         }
 
         // Hover vertex ring
@@ -871,7 +853,7 @@ export function Board3D({
           const v = curBoard.vertices.find((item) => item.id === hVid);
           if (v) {
             const xz = boardToWorldXZ(v.position.x, v.position.y);
-            terrain.vertexHoverRing.position.set(xz.x, HEX_TOP_Y + 0.09, xz.z);
+            terrain.vertexHoverRing.position.set(xz.x, HEX_TOP_Y + 0.05, xz.z);
             terrain.vertexHoverRing.visible = true;
           }
         } else {
@@ -900,10 +882,6 @@ export function Board3D({
           const illuminated = showPortsRef.current || ph.port.id === activePortId;
           ph.ring1.visible = illuminated;
           ph.ring2.visible = illuminated;
-          for (const pm of ph.pierMaterials) {
-            pm.emissive.setHex(illuminated ? 0xd99b26 : 0x000000);
-            pm.emissiveIntensity = illuminated ? 0.36 : 0;
-          }
         }
 
         const matchRes =
@@ -955,7 +933,20 @@ export function Board3D({
         }
       }
 
+      // Shadows follow the animation at a third of the frame rate: invisible at this scale, a large saving
+      if (!isSoftwareGl && (frameNo % 3 === 0 || camTransitionRef.current)) renderer.shadowMap.needsUpdate = true;
+      frameNo += 1;
       renderer.render(scene, camera);
+
+      // Hold 60 fps on weak GPUs by lowering resolution in small steps instead of dropping effects
+      if (!isSoftwareGl && quality === 'auto' && frameNo > 90) {
+        slowFrames = dt > 0.0215 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
+        if (slowFrames > 50 && pixelRatio > 0.85) {
+          pixelRatio = Math.max(0.85, pixelRatio * 0.86);
+          renderer.setPixelRatio(pixelRatio);
+          slowFrames = 0;
+        }
+      }
 
       if (isSoftwareGl) afterDraw(tick);
       else frameId = requestAnimationFrame(tick);
@@ -964,6 +955,7 @@ export function Board3D({
     tick();
 
     return () => {
+      cancelled = true;
       disposed = true;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
@@ -987,15 +979,28 @@ export function Board3D({
         tokensRef.current = null;
       }
       ocean.dispose();
-      sky.dispose();
-      textures.dispose();
-      envTarget.dispose();
+      skyRef.current?.dispose();
+      skyRef.current = null;
+      const kit = kitRef.current;
+      if (kit) {
+        kit.pieces.dispose();
+        kit.props.dispose();
+        kit.lettering.dispose();
+        kit.art.dispose();
+        kitRef.current = null;
+      }
+      envTarget?.dispose();
+      sunLight.shadow.map?.dispose();
+      oceanRef.current = null;
+      sceneRef.current = null;
+      prevBoardKeyRef.current = null;
+      setArtReady(false);
       renderer.dispose();
       if (renderer.domElement.parentNode === mount) {
         mount.removeChild(renderer.domElement);
       }
     };
-  }, []);
+  }, [quality]);
 
   const hoveredVertex =
     hoveredVertexId && maps ? maps.vertexById.get(hoveredVertexId) ?? null : null;
