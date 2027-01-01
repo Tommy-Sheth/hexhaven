@@ -450,6 +450,17 @@ export function GameLauncher({
 
           {launcherTab === 'multiplayer' && (
             <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <a href="?table" className="rounded-lg bg-[#3A271C] border border-[#D99B26]/80 p-3 hover:bg-[#4B3325]">
+                  <b className="block text-[#FDE68A]">Around one table</b>
+                  <span className="text-[#CBBBA3]">This screen shows the island. Players scan a code and hold their cards on their phones.</span>
+                </a>
+                <div className="rounded-lg border border-[#6B4F37] p-3">
+                  <b className="block text-[#FDE68A]">Each on their own device</b>
+                  <span className="text-[#CBBBA3]">Create or join a room below. Everyone sees the island and only their own cards.</span>
+                </div>
+              </div>
+
               {/* Join Existing Room */}
               <div className="rounded-lg bg-[#1A110C] border border-[#6B4F37] p-3.5 space-y-2.5">
                 <div className="text-xs font-semibold text-[#FDE68A]">

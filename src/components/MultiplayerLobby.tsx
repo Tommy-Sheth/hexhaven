@@ -64,7 +64,7 @@ export function MultiplayerLobby({
 
   const handleCopyCode = async () => {
     try {
-      await navigator.clipboard.writeText(room.code);
+      await navigator.clipboard.writeText(`${location.origin}/?room=${room.code}`);
       setCopiedCode(true);
       window.setTimeout(() => setCopiedCode(false), 1800);
     } catch {
@@ -142,7 +142,7 @@ export function MultiplayerLobby({
                 ) : (
                   <>
                     <Copy className="w-3 h-3" />
-                    <span>Copy</span>
+                    <span>Copy invite link</span>
                   </>
                 )}
               </button>

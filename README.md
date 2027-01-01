@@ -18,3 +18,12 @@ View your app in AI Studio: https://ai.studio/apps/d993749a-8d6b-44e0-94b5-64b4b
 2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
 3. Run the app:
    `npm run dev`
+
+## Playing with friends
+
+`npm install` is not needed if you use bun: `bun install`, then `bun run host`. It builds the game, serves it to your Wi-Fi and prints two addresses.
+
+- **Around one table:** open the `/?table` address on a laptop. It shows the island and join codes; each player scans one and holds their cards on their phone.
+- **Each on their own device:** open the plain address, create a room and send the invite link. Every player sees the island and only their own cards.
+
+Phones must be able to reach the laptop (same Wi-Fi). Playing over the internet needs the same server on a public host.
