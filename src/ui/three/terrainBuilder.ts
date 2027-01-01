@@ -49,6 +49,14 @@ interface Relief {
 }
 
 /** Height field per tile, in world units, over hex-normalised coordinates. */
+/** Same-type tiles get their own landform: every other one is mirrored, each has its own height. */
+function variedRelief(res: ResourceType, seed: string, v: number): Relief {
+  const base = createRelief(res, seed);
+  const m = res !== 'desert' && v % 2 ? -1 : 1;
+  const s = [1, 0.84, 1.16, 0.92, 1.08, 0.76][v % 6];
+  return { peaks: base.peaks.map((p) => ({ ...p, x: m * p.x })), height: (x, z) => base.height(m * x, z) * s };
+}
+
 function createRelief(res: ResourceType, seed: string): Relief {
   const rng = seededRng(`relief::${seed}`);
   const ox = rng() * 50;
@@ -62,16 +70,16 @@ function createRelief(res: ResourceType, seed: string): Relief {
     // sides, open scree in front. The number stands in a valley mouth, not a crater.
     const lean = (rng() - 0.5) * 0.24;
     const defs = [
-      { x: lean, z: -0.57, h: 1.18 + rng() * 0.2, w: 0.5 },
-      { x: -0.46 + rng() * 0.08, z: -0.37, h: 0.72 + rng() * 0.22, w: 0.42 },
-      { x: 0.46 - rng() * 0.08, z: -0.34, h: 0.62 + rng() * 0.22, w: 0.4 },
-      { x: lean + (rng() < 0.5 ? -0.25 : 0.25), z: -0.68, h: 0.72 + rng() * 0.2, w: 0.34 },
+      { x: lean, z: -0.5, h: 1.18 + rng() * 0.2, w: 0.5 },
+      { x: -0.46 + rng() * 0.08, z: -0.33, h: 0.72 + rng() * 0.22, w: 0.42 },
+      { x: 0.46 - rng() * 0.08, z: -0.3, h: 0.62 + rng() * 0.22, w: 0.4 },
+      { x: lean + (rng() < 0.5 ? -0.25 : 0.25), z: -0.58, h: 0.72 + rng() * 0.2, w: 0.3 },
     ];
     for (const p of defs) peaks.push({ x: p.x, z: p.z, r: p.w * 0.6 });
     return {
       peaks,
       height: (x, z) => {
-        const env = smoothstep(PAD_RADIUS, 0.47, Math.hypot(x, z)) * (1 - smoothstep(0.72, SEAM_START, hexNorm(x, z))) * (1 - smoothstep(-0.1, 0.16, z));
+        const env = smoothstep(PAD_RADIUS, 0.47, Math.hypot(x, z)) * (1 - smoothstep(0.54, 0.86, hexNorm(x, z))) * (1 - smoothstep(-0.1, 0.16, z));
         if (env <= 0) return 0;
         const wx = x + (noise2(x * 5 + ox, z * 5 + oz) - 0.5) * 0.18;
         const wz = z + (noise2(x * 5 + oz, z * 5 + ox) - 0.5) * 0.18;
@@ -97,10 +105,10 @@ function createRelief(res: ResourceType, seed: string): Relief {
     return {
       peaks: [{ x: skew, z: -0.62, r: 0.25 }],
       height: (x, z) => {
-        const env = smoothstep(PAD_RADIUS, 0.45, Math.hypot(x, z)) * (1 - smoothstep(0.7, SEAM_START, hexNorm(x, z)));
+        const env = smoothstep(PAD_RADIUS, 0.45, Math.hypot(x, z)) * (1 - smoothstep(0.56, 0.86, hexNorm(x, z)));
         if (env <= 0) return 0;
         const depth = -z + x * skew + (fbm(x * 2.4 + ox, z * 2.4 + oz, 3) - 0.5) * 0.55;
-        const rise = smoothstep(0.02, 0.72, depth);
+        const rise = smoothstep(0.02, 0.56, depth);
         const flute = (noise2(x * 13 + ox, z * 3 + oz) - 0.5) * 0.2;
         const st = clamp01(rise + flute * rise) * 4;
         const fr = st - Math.floor(st);
@@ -477,13 +485,16 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
     return mesh;
   };
 
+  const seen: Partial<Record<ResourceType, number>> = {};
   for (const hex of board.hexes) {
+    const v = seen[hex.resource] ?? 0;
+    seen[hex.resource] = v + 1;
     const { x: hx, z: hz } = boardToWorldXZ(hex.center.x, hex.center.y);
     radius = Math.max(radius, Math.hypot(hx, hz) + R);
     const seed = `${board.seed}::${hex.q},${hex.r}::${hex.id}`;
     const rng = seededRng(seed);
     const res = hex.resource;
-    const relief = createRelief(res, seed);
+    const relief = variedRelief(res, seed, v);
     const occluders: Occluder[] = [];
     const group = new THREE.Group();
     group.position.set(hx, HEX_TOP_Y, hz);
@@ -512,6 +523,35 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
       if (lm.blades) windmills.push({ blades: lm.blades, phase: rng() * 6 });
       shade(x, z, 0.13 * scale, 0.6);
     };
+
+    const pond = (cx: number, cz: number, size: number) => {
+      const pool = new THREE.CircleGeometry(size, 26);
+      const pp = pool.attributes.position;
+      for (let i = 1; i < pp.count; i++) {
+        const k = 0.82 + 0.3 * noise2(i * 0.5, 3 + v);
+        pp.setXY(i, pp.getX(i) * k * 1.2, pp.getY(i) * k * 0.8);
+      }
+      pool.rotateX(-Math.PI / 2);
+      geos.push(pool);
+      const water = new THREE.Mesh(pool, props.flat.water);
+      water.position.set(cx * R, ground(cx, cz) + 0.045, cz * R);
+      water.receiveShadow = true;
+      water.raycast = () => {};
+      group.add(water);
+    };
+    const mound = (x: number, z: number, s: number, mat: THREE.Material) => {
+      const geo = new THREE.LatheGeometry([[0.085, 0], [0.09, 0.05], [0.066, 0.11], [0.03, 0.145], [0, 0.155]].map(([a, b]) => new THREE.Vector2(a, b)), 12);
+      geos.push(geo);
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x * R, ground(x, z) - 0.008, z * R);
+      m.scale.setScalar(s);
+      m.castShadow = m.receiveShadow = true;
+      m.raycast = () => {};
+      group.add(m);
+      shade(x, z, 0.08 * s, 0.6);
+    };
+    /** a free spot on the front flank, clear of the number token */
+    const side = v % 2 ? -1 : 1;
 
     const conifers: Inst[][] = [[], []];
     const crowns: Inst[][] = [[], []];
@@ -544,19 +584,25 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
 
     if (res === 'wood') {
       const placed: Array<[number, number, number]> = [];
-      const broad = 0.35 + rng() * 0.4;
-      const target = 30;
+      const style = v % 4; // 0 lodge, 1 autumn logging camp, 2 dense pines, 3 forest pond
+      const broad = style === 2 ? 0 : style === 3 ? 0.85 : style === 1 ? 0.75 : 0.3;
+      const target = style === 2 ? 38 : style === 3 ? 24 : 30;
+      if (style === 3) pond(0.5 * side, 0.3, 0.2);
       for (let t = 0; t < 420 && placed.length < target; t++) {
         const a = rng() * 6.283;
         const p = ringPoint(a, 0.4, 0.95);
         if (!free(p.x, p.z, 0.85, 0.42)) continue;
+        if (style === 3 && Math.hypot(p.x - 0.5 * side, p.z - 0.3) < 0.27) continue;
         // leave the turf cones standing proud of the canopy
         if (relief.peaks.some((k) => Math.hypot(p.x - k.x, p.z - k.z) < k.r * 0.72)) continue;
         const front = hidesToken(p.x, p.z);
         const s = (front ? 0.52 : 0.78) + rng() * (front ? 0.14 : 0.42);
         if (placed.some((q) => Math.hypot(q[0] - p.x, q[1] - p.z) < 0.105 * (s + q[2]) * 0.62)) continue;
         placed.push([p.x, p.z, s]);
-        if (rng() < broad) broadleaf(p.x, p.z, s * 0.95, rng());
+        if (rng() < broad) {
+          broadleaf(p.x, p.z, s * 0.95, rng());
+          if (style === 1) crowns.forEach((l) => l.length && l[l.length - 1].color!.setHSL(0.055 + rng() * 0.08, 0.75, 0.62));
+        }
         else conifer(p.x, p.z, s * 0.98);
       }
       for (let i = 0; i < 9; i++) {
@@ -574,7 +620,7 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
       }
       const a = Math.PI * (0.18 + rng() * 0.12);
       const sd = rng() < 0.5 ? 1 : -1;
-      place(rng() < 0.55 ? 'cabin' : 'logs', Math.cos(a) * 0.54 * sd, Math.sin(a) * 0.54, 0.95, sd * -0.5 + rng() * 0.4);
+      if (style === 0 || style === 1) place(style === 0 ? 'cabin' : 'logs', Math.cos(a) * 0.54 * sd, Math.sin(a) * 0.54, style === 0 ? 1.15 : 1.1, sd * -0.5 + rng() * 0.4);
       for (let i = 0; i < 3; i++) {
         const p = ringPoint(rng() * 6.283, 0.42, 0.78);
         if (free(p.x, p.z)) rock(p.x, p.z, 0.1 + rng() * 0.07, 0x8d9180);
@@ -591,11 +637,31 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
         const y = ground(p.x, p.z);
         if (free(p.x, p.z, 0.84, 0.44) && y < 0.2) conifer(p.x, p.z, 0.32 + rng() * 0.2);
       }
+      if (v % 3 === 1) pond(0.5 * side, 0.24, 0.17); // mountain tarn
+      if (v % 3 === 2) for (let i = 0; i < 14; i++) {
+        const x = side * (0.42 + rng() * 0.34);
+        const z = 0.05 + rng() * 0.5;
+        if (free(x, z, 0.85, 0.44)) conifer(x, z, 0.42 + rng() * 0.28);
+      }
       const a = -Math.PI * (rng() < 0.5 ? 0.04 : 0.96);
-      place('mine', Math.cos(a) * 0.5, Math.sin(a) * 0.5, 1.05, Math.PI / 2 - a + (rng() - 0.5) * 0.4);
+      if (v % 3 !== 1) place('mine', Math.cos(a) * 0.5, Math.sin(a) * 0.5, 1.05, Math.PI / 2 - a + (rng() - 0.5) * 0.4);
     } else if (res === 'brick') {
       const a = Math.PI * (rng() < 0.5 ? 0.2 : 0.8) + (rng() - 0.5) * 0.3;
-      place(rng() < 0.5 ? 'kiln' : 'cart', Math.cos(a) * 0.56, Math.sin(a) * 0.56, 0.95, rng() * 0.8 - 0.4);
+      place(v % 3 === 1 ? 'cart' : 'kiln', Math.cos(a) * 0.56, Math.sin(a) * 0.56, v % 3 === 0 ? 1.15 : 0.95, rng() * 0.8 - 0.4);
+      if (v % 3 === 2) pond(-0.48 * side, 0.34, 0.16); // flooded clay pit
+      if (v % 3 !== 0) {
+        // stacks of fired bricks waiting for the cart
+        const brickGeo = new THREE.BoxGeometry(0.07, 0.032, 0.036);
+        geos.push(brickGeo);
+        const stack: Inst[] = [];
+        for (let i = 0; i < 24; i++) {
+          const x = 0.5 * side + ((i % 4) - 1.5) * 0.074;
+          const z = 0.3 + (Math.floor(i / 12) - 0.5) * 0.05;
+          stack.push({ x: x * R, y: ground(0.5 * side, 0.3) + 0.018 + (Math.floor(i / 4) % 3) * 0.034, z: z * R, ry: 0, sx: 1.25 });
+        }
+        addInstances(group, brickGeo, props.flat.brick, stack);
+        shade(0.5 * side, 0.3, 0.12, 0.55);
+      }
       for (let i = 0; i < 13; i++) {
         const p = ringPoint(rng() * 6.283, 0.4, 0.86);
         if (free(p.x, p.z, 0.86, 0.4)) rock(p.x, p.z, 0.05 + Math.pow(rng(), 2) * 0.13, 0xc9784e, 0.75);
@@ -611,8 +677,14 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
       const a = -Math.PI * (0.25 + rng() * 0.5);
       const lx = Math.cos(a) * 0.6;
       const lz = Math.sin(a) * 0.6;
-      const mill = rng() < 0.55;
-      place(mill ? 'windmill' : 'barn', lx, lz, mill ? 1.25 : 1.0, mill ? 0.35 - lx * 0.5 : rng() * 1.2 - 0.6);
+      const style = v % 4; // 0 windmill, 1 barn yard, 2 haystacks, 3 part-harvested
+      if (style === 0) place('windmill', lx, lz, 1.3, 0.35 - lx * 0.5);
+      if (style === 1) {
+        place('barn', lx, lz, 1.15, rng() * 1.2 - 0.6);
+        mound(0.52, 0.3, 0.8, props.flat.hay);
+      }
+      if (style === 2) for (const [x, z, s] of [[-0.55, -0.22, 1.15], [0.54, -0.3, 1.3], [0.56, 0.28, 0.95], [-0.3, -0.62, 1]]) mound(x, z, s, props.flat.hay);
+      if (style === 3) for (const [x, z] of [[0.42, -0.05], [0.56, 0.12], [0.4, 0.3], [0.6, -0.24]]) mound(x * side, z, 0.62, props.flat.hay);
       const px = kit.tiles.wheat.pixels;
       const crop: Inst[] = [];
       const step = 0.05;
@@ -620,7 +692,8 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
         for (let gz = -1; gz < 1; gz += step) {
           const x = gx + (rng() - 0.5) * step * 0.8;
           const z = gz + (rng() - 0.5) * step * 0.8;
-          if (!free(x, z, 0.885, 0.36) || Math.hypot(x - lx, z - lz) < 0.15) continue;
+          if (!free(x, z, 0.885, 0.36) || (style < 2 && Math.hypot(x - lx, z - lz) < 0.15)) continue;
+          if (style === 3 && x * side > 0.28) continue; // the mown half
           if (px) {
             // the crop grows only where the painting shows crop, so lanes and hedges stay open
             const ix = Math.min(127, Math.floor((0.5 + x * UV_INSET_RADIUS) * 128));
@@ -629,8 +702,8 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
             const sat = px[o] - px[o + 2];
             if (px[o] < 118 || sat < 72 || px[o + 1] > px[o] * 0.86) continue;
           } else if (Math.sin(Math.hypot(x, z) * 26) < -0.2) continue;
-          const v = 0.92 + rng() * 0.16;
-          crop.push({ x: x * R, y: ground(x, z) - 0.01, z: z * R, ry: rng() * 3.14, sx: 0.72 + rng() * 0.3, sy: 0.72 + rng() * 0.34, color: new THREE.Color(v, v * (0.93 + rng() * 0.05), v * 0.82) });
+          const lum = 0.92 + rng() * 0.16;
+          crop.push({ x: x * R, y: ground(x, z) - 0.01, z: z * R, ry: rng() * 3.14, sx: 0.72 + rng() * 0.3, sy: 0.72 + rng() * 0.34, color: new THREE.Color(lum, lum * (0.93 + rng() * 0.05), lum * (style === 1 ? 0.95 : 0.82)) });
         }
       }
       addInstances(group, props.wheat, props.wheatMat, crop, false);
@@ -640,12 +713,14 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
       }
     } else if (res === 'sheep') {
       const a = rng() * 6.283;
-      const kind = rng() < 0.5 ? 'well' : 'pen';
+      const style = v % 4; // 0 fenced pen, 1 well and olives, 2 watering pond, 3 shepherd's cottage
+      const kind = style === 3 ? 'cabin' : style === 1 ? 'well' : 'pen';
       const spot = { x: Math.cos(a) * 0.58, z: Math.sin(a) * 0.58 };
-      place(kind, spot.x, spot.z, kind === 'pen' ? 1.1 : 1, rng() * 6);
+      if (style === 2) pond(spot.x, spot.z, 0.2);
+      else place(kind, spot.x, spot.z, kind === 'pen' ? 1.3 : 1.05, style === 3 ? rng() * 0.8 - 0.4 : rng() * 6);
       // dry-stone wall wandering across the slope (Hadrian's Wall reference)
       const w0 = a + 1.9;
-      for (let i = 0; i < 62; i++) {
+      for (let i = 0; i < (style === 1 || style === 3 ? 0 : 62); i++) {
         const f = i / 62;
         const wa = w0 + f * 1.9;
         const r = 0.66 + 0.07 * Math.sin(f * 9 + a);
@@ -668,8 +743,8 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
         if (free(p.x, p.z, 0.89, 0.33)) tuft.push({ x: p.x * R, y: ground(p.x, p.z) - 0.004, z: p.z * R, ry: rng() * 3, sx: 0.6 + rng() * 0.6, color: tint(0.22 + rng() * 0.05, 0.5, 0.82) });
       }
       addInstances(group, props.grass, props.grassMat, tuft, false);
-      for (let i = 0; i < 2; i++) {
-        const p = ringPoint(a + 2.6 + i * 1.3, 0.56, 0.72);
+      for (let i = 0; i < [0, 4, 1, 2][style]; i++) {
+        const p = ringPoint(a + 2.6 + i * 1.1, 0.56, 0.72);
         if (free(p.x, p.z) && !hidesToken(p.x, p.z)) {
           const s = 0.8 + rng() * 0.2;
           olives.push({ x: p.x * R, y: ground(p.x, p.z) - 0.01, z: p.z * R, ry: rng() * 6, sx: s, color: tint(0.19, 0.24, 0.84) });
@@ -677,29 +752,18 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
           shade(p.x, p.z, 0.12, 0.5);
         }
       }
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < [8, 4, 6, 3][style]; i++) {
         const sa = a + 0.9 + i * 0.86 + rng() * 0.4;
         const r = 0.5 + rng() * 0.16;
         flock.push({ hexId: hex.id, i: flock.length, cx: Math.cos(sa) * r, cz: Math.sin(sa) * r, r: 0.03 + rng() * 0.05, speed: 0.1 + rng() * 0.1, phase: rng() * 6.28, scale: 0.92 + rng() * 0.3, ground });
       }
     } else {
       const a = -Math.PI / 2 + (rng() - 0.5) * 2.4;
-      if (rng() < 0.5) place('arch', Math.cos(a) * 0.58, Math.sin(a) * 0.58, 1.35, rng() * 1 - 0.5);
+      if (v % 2 === 0) place('arch', Math.cos(a) * 0.58, Math.sin(a) * 0.58, 1.35, rng() * 1 - 0.5);
       else {
         const cx = Math.cos(a) * 0.58;
         const cz = Math.sin(a) * 0.58;
-        const pool = new THREE.CircleGeometry(0.25, 26);
-        const pp = pool.attributes.position;
-        for (let i = 1; i < pp.count; i++) {
-          const k = 0.82 + 0.3 * noise2(i * 0.5, 3);
-          pp.setXY(i, pp.getX(i) * k * 1.2, pp.getY(i) * k * 0.8);
-        }
-        pool.rotateX(-Math.PI / 2);
-        geos.push(pool);
-        const water = new THREE.Mesh(pool, props.flat.water);
-        water.position.set(cx * R, ground(cx, cz) + 0.05, cz * R);
-        water.receiveShadow = true;
-        group.add(water);
+        pond(cx, cz, 0.25);
         const crownList: Inst[] = [];
         const trunkList: Inst[] = [];
         for (let i = 0; i < 5; i++) {
@@ -748,8 +812,9 @@ export function buildTerrainDiorama(board: BoardState, kit: ArtKit, props: PropK
     ambient.populate(group, res, R, ground, seededRng(`life::${seed}`));
 
     // ground last: it bakes the occlusion of everything placed above
-    const k = 0.97 + rng() * 0.07;
-    const tileTint = new THREE.Color(k, k, k).offsetHSL((rng() - 0.5) * 0.02, (rng() - 0.5) * 0.03, 0);
+    const k = 0.98 + rng() * 0.04;
+    const [cr, cg, cb] = [[1, 1, 1], [1.12, 1.04, 0.86], [0.85, 0.93, 1.03], [1.05, 0.92, 0.84], [0.92, 1.08, 0.9], [1.14, 1.12, 1.08]][v % 6];
+    const tileTint = new THREE.Color(k * cr, k * cg, k * cb);
     const mat = createHexGroundMaterial(kit, res, R, tileTint);
     const geo = createHexGeometry(R, RINGS[res], relief, occluders);
     geos.push(geo);

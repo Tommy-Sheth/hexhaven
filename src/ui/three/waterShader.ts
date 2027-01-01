@@ -18,6 +18,8 @@ export interface OceanHandle {
   mesh: THREE.Mesh;
   uniforms: { uTime: { value: number } };
   setIslandHexes: (centers: Array<{ x: number; z: number }>, hexRadius: number) => void;
+  /** highest screen position (NDC y) of the island's surrounding water */
+  islandTop: (camera: THREE.Camera) => number;
   dispose: () => void;
 }
 
@@ -228,7 +230,7 @@ export function createMediterraneanOcean(): OceanHandle {
   geo.rotateX(-Math.PI / 2);
   const p = geo.attributes.position;
   for (let i = 0; i < p.count; i++) {
-    const s = (v: number) => v * 34 + Math.sign(v) * Math.pow(Math.abs(v), 5) * 190;
+    const s = (v: number) => v * 34 + Math.sign(v) * Math.pow(Math.abs(v), 7) * 2200;
     p.setXYZ(i, s(p.getX(i)), 0, s(p.getZ(i)));
   }
   const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false });
@@ -237,9 +239,22 @@ export function createMediterraneanOcean(): OceanHandle {
   mesh.frustumCulled = false;
   mesh.renderOrder = -1;
   mesh.raycast = () => {};
+  const probe = new THREE.Vector3();
   return {
     mesh,
     uniforms,
+    islandTop: (camera) => {
+      let top = -10;
+      const r = uniforms.uHexRadius.value * 1.5;
+      for (let i = 0; i < uniforms.uHexCount.value; i++) {
+        const c = uniforms.uHexCenters.value[i];
+        for (let k = 0; k < 6; k++) {
+          probe.set(c.x + Math.cos(k * 1.0472) * r, 0, c.y + Math.sin(k * 1.0472) * r).applyMatrix4(camera.matrixWorldInverse);
+          if (probe.z < -1) top = Math.max(top, probe.applyMatrix4((camera as THREE.PerspectiveCamera).projectionMatrix).y);
+        }
+      }
+      return top;
+    },
     setIslandHexes: (centers, hexRadius) => {
       const n = Math.min(MAX_HEX_UNIFORMS, centers.length);
       for (let i = 0; i < MAX_HEX_UNIFORMS; i++) {

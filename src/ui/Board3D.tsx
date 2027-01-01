@@ -424,7 +424,7 @@ export function Board3D({
       35,
       (mount.clientWidth || 800) / Math.max(1, mount.clientHeight || 600),
       1,
-      420,
+      2600,
     );
     camera.position.set(1.7, 18.0, 14.2);
     cameraRef.current = camera;
@@ -779,7 +779,8 @@ export function Board3D({
           tokens.updateBoats(elapsed);
 
           for (const wm of terrain.windmills) {
-            wm.blades.rotation.z = -(elapsed * (0.9 + 0.15 * Math.sin(elapsed * 0.4 + wm.phase)) + wm.phase);
+            // a slow, heavy turn with a gentle gust (about 3 rpm)
+            wm.blades.rotation.z = -(elapsed * 0.32 + 0.12 * Math.sin(elapsed * 0.45 + wm.phase) + wm.phase);
           }
 
           if (gameplayRef.current) {
@@ -951,13 +952,17 @@ export function Board3D({
         renderer.getDrawingBufferSize(horizonUniforms.uRes.value);
         const { x: w, y: h } = horizonUniforms.uRes.value;
         const tilt = THREE.MathUtils.smoothstep(el, 0.75, 1.25);
-        horizonUniforms.uHorizon.value = 0.37 + tilt * 1.34;
         const halfW = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
         horizonUniforms.uSunX.value = Math.cos(az) > 0.2 ? Math.tan(az) / halfW : az > 0 ? 3 : -3;
         const offset = -Math.round((gameplayRef.current ? 0.06 : 0.15) * (1 - tilt) * h);
         if (!camera.view || camera.view.offsetY !== offset || camera.view.fullWidth !== w || camera.view.fullHeight !== h) {
           camera.setViewOffset(w, h, 0, offset, w, h);
         }
+        // The painted horizon may never slice the island's own water, nor sit above the sea's true horizon
+        camera.updateMatrixWorld();
+        const trueHorizon = Math.tan(el) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) + (2 * offset) / h;
+        const painted = Math.max(0.37 + tilt * 1.34, ocean.islandTop(camera) + 0.07);
+        horizonUniforms.uHorizon.value = Math.min(painted, trueHorizon - 0.004);
       }
       renderer.render(scene, camera);
 
