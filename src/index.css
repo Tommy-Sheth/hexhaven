@@ -505,6 +505,7 @@
 
 
 /* Fanned resource hand */
+@media (max-height: 880px) { .hx-hand { scale: 0.82; transform-origin: 50% 100%; } }
 .hx-fan-card {
   margin-left: -10px;
   transform-origin: 50% 120%;

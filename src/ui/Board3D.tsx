@@ -954,7 +954,7 @@ export function Board3D({
         horizonUniforms.uHorizon.value = 0.37 + tilt * 1.34;
         const halfW = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
         horizonUniforms.uSunX.value = Math.cos(az) > 0.2 ? Math.tan(az) / halfW : az > 0 ? 3 : -3;
-        const offset = -Math.round((gameplayRef.current ? 0.11 : 0.15) * (1 - tilt) * h);
+        const offset = -Math.round((gameplayRef.current ? 0.06 : 0.15) * (1 - tilt) * h);
         if (!camera.view || camera.view.offsetY !== offset || camera.view.fullWidth !== w || camera.view.fullHeight !== h) {
           camera.setViewOffset(w, h, 0, offset, w, h);
         }

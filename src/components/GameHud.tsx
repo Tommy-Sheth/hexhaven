@@ -1468,7 +1468,8 @@ export function GameHud({
       )}
 
       {/* 11. BOTTOM-CENTER: Tactile Illustrated Playing Card Hand Tray */}
-      <div className="pointer-events-none fixed bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center max-w-[calc(100vw-430px)] min-w-fit">
+      {!isSpectator && (
+      <div className="hx-hand pointer-events-none fixed bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center max-w-[calc(100vw-430px)] min-w-fit">
         {seatPlayer.isHandHidden ? (
           <div className="pointer-events-auto walnut-panel rounded-xl px-4 py-3 flex items-center gap-3 text-xs text-[#E8DAC0]">
             <EyeOff className="w-4 h-4 text-[#CBBBA3]" />
@@ -1516,6 +1517,7 @@ export function GameHud({
           </div>
         )}
       </div>
+      )}
 
       {/* 12. BOTTOM-RIGHT: Floating Circular Tabletop Action Dock & Tactile 2d6 Dice Tray */}
       <div className="pointer-events-none fixed bottom-3 right-3 z-20 flex flex-col items-end gap-2">
