@@ -198,7 +198,7 @@ export function Board3D({
     const half = Math.tan(THREE.MathUtils.degToRad((cam?.fov ?? 35) / 2));
     const top = preset === 'topdown';
     // vertical extent shrinks with the viewing angle; horizontal extent limits narrow windows
-    const dist = Math.max((radius * (top ? 1.0 : gameOverlay ? 1.22 : 1.08)) / half, (radius * 0.99) / (half * aspect));
+    const dist = Math.max((radius * (top ? 1.0 : gameOverlay ? 1.13 : 1.05)) / half, (radius * 0.99) / (half * aspect));
     _camGoalTarget.set(0, 0.3, top ? 0 : radius * 0.035);
     const el = THREE.MathUtils.degToRad(top ? 87.5 : 37);
     const az = top ? 0 : 0.1;
@@ -418,7 +418,6 @@ export function Board3D({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x5faed1);
-    (window as unknown as { __hxScene?: THREE.Scene }).__hxScene = scene; // DEBUGHOOK
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(

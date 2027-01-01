@@ -215,7 +215,7 @@ export function createPieceKit(kit: ArtKit, props: PropKit): PieceKit {
     g.rotation.y = 0.42;
     const out = new THREE.Group();
     out.add(g);
-    out.scale.setScalar(1.12);
+    out.scale.setScalar(1.7);
     return wrap(out);
   });
 
@@ -265,6 +265,7 @@ export function createPieceKit(kit: ArtKit, props: PropKit): PieceKit {
     g.rotation.y = -0.3;
     const out = new THREE.Group();
     out.add(g);
+    out.scale.setScalar(1.42);
     return wrap(out);
   });
 
@@ -293,7 +294,9 @@ export function createPieceKit(kit: ArtKit, props: PropKit): PieceKit {
       b.add(coat, new THREE.BoxGeometry(0.075, 0.15, 0.075), trs((sx * len) / 2, 0.075, sd * 0.108), 3);
       b.add(f.castle, new THREE.ConeGeometry(0.056, 0.035, 4), trs((sx * len) / 2, 0.167, sd * 0.108, 0, Math.PI / 4, 0), 3);
     }
-    return wrap(b.build(geos));
+    const deckOut = b.build(geos);
+    deckOut.scale.set(1.04, 1.7, 1.55);
+    return wrap(deckOut);
   });
 
   const ship = () => once('ship', () => {
@@ -412,7 +415,7 @@ export function createPieceKit(kit: ArtKit, props: PropKit): PieceKit {
     sack.computeVertexNormals();
     b.add(leather, sack, trs(-0.15, 0.49, -0.045, 0, 0, 0.35, 1, 1.25, 1));
     const g = b.build(geos);
-    g.scale.setScalar(1.12);
+    g.scale.setScalar(1.6);
     const out = new THREE.Group();
     out.add(g);
     return out;
